@@ -28,7 +28,7 @@ function mat(k,rx,ry,ds=0){const m=new THREE.MeshStandardMaterial({map:tex(T[k+'
 const sun=new THREE.DirectionalLight(0xffb36b,2.6); sun.position.set(-18,9,10); sun.castShadow=true; sun.shadow.mapSize.set(2048,2048); scene.add(sun);
 scene.add(new THREE.HemisphereLight(0x5a76b8,0x4a3a28,0.85));
 // ground (park_dirt)
-const ground=new THREE.Mesh(new THREE.PlaneGeometry(90,60),mat('ground',10,7)); ground.rotation.x=-Math.PI/2; ground.receiveShadow=true; scene.add(ground);
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(90,42),mat('ground',10,5)); ground.rotation.x=-Math.PI/2; ground.position.z=-10.5; ground.receiveShadow=true; scene.add(ground);
 // cobblestone street with displacement
 const street=new THREE.Mesh(new THREE.PlaneGeometry(46,7,220,40),mat('cobble',11,2,0.14)); street.rotation.x=-Math.PI/2; street.position.set(0,0.03,4.5); street.receiveShadow=true; street.castShadow=false; scene.add(street);
 // rock seawall along water + boulders
