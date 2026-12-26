@@ -364,4 +364,161 @@ draw(0)
  }
  requestAnimationFrame(frame);
 })();
+</script><script>
+// Lyria BGM add-only module for 261227-c55 (soribashi). Design: design.md (Carbon)
+// Own AudioContext; does not touch the game's existing Web Audio sounds. Reads window.state read-only.
+(function(){
+  var LOOP_START=4.000, LOOP_END=188.000, XFADE=6.000, PERIOD=(LOOP_END-LOOP_START)-XFADE; // 178.000
+  var TIER_GAIN=[0.165,0.194,0.220,0.242];
+  var TIER_LPF=[1100,2400,5200,10500];
+  var TIER_SEC=[1.800,1.500,1.500,1.200];
+  var ARRIVE_GAIN_PEAK=0.260, ARRIVE_GAIN_STEADY=0.231, ARRIVE_LPF=18000;
+  var ctx=null, buffer=null, toneFilter=null, tierGain=null, swayGain=null, duckGain=null, masterGain=null;
+  var started=false, schedTimer=null, pollTimer=null, nextWhen=0, suspendTimer=null;
+  var curTier=-1, prevSteps=-1, arrived=false, swayEnv=0, lastPollT=0;
+  function eqCurve(asc,n){ var a=new Float32Array(n); for(var i=0;i<n;i++){ var t=i/(n-1); a[i]=asc?Math.sin(t*Math.PI/2):Math.cos(t*Math.PI/2);} return a; }
+  var CURVE_IN=eqCurve(true,256), CURVE_OUT=eqCurve(false,256);
+  function readState(){ try{ return window.state||null; }catch(e){ return null; } }
+  function tierOf(f){ if(f>=20) return 3; if(f>=13) return 2; if(f>=6) return 1; return 0; }
+  function applyTier(k, instant){
+    if(!tierGain||!ctx) return;
+    var t=ctx.currentTime, sec=instant?0.01:TIER_SEC[k];
+    tierGain.gain.cancelScheduledValues(t);
+    tierGain.gain.setValueAtTime(Math.max(0.0001,tierGain.gain.value), t);
+    tierGain.gain.exponentialRampToValueAtTime(TIER_GAIN[k], t+sec);
+    if(toneFilter){
+      toneFilter.frequency.cancelScheduledValues(t);
+      toneFilter.frequency.setValueAtTime(Math.max(10,toneFilter.frequency.value), t);
+      toneFilter.frequency.exponentialRampToValueAtTime(TIER_LPF[k], t+sec);
+    }
+  }
+  function duck(){
+    if(!duckGain||!ctx) return;
+    var t=ctx.currentTime;
+    duckGain.gain.cancelScheduledValues(t);
+    duckGain.gain.setValueAtTime(Math.max(0.0001,duckGain.gain.value), t);
+    duckGain.gain.linearRampToValueAtTime(0.720, t+0.018);
+    duckGain.gain.setValueAtTime(0.720, t+0.018+0.070);
+    duckGain.gain.linearRampToValueAtTime(1.000, t+0.018+0.070+0.320);
+  }
+  function arrive(){
+    if(!ctx||!tierGain||!toneFilter) return;
+    var t=ctx.currentTime;
+    toneFilter.frequency.cancelScheduledValues(t);
+    toneFilter.frequency.setValueAtTime(Math.max(10,toneFilter.frequency.value), t+0.220);
+    toneFilter.frequency.exponentialRampToValueAtTime(ARRIVE_LPF, t+0.220+1.600);
+    toneFilter.Q.cancelScheduledValues(t);
+    toneFilter.Q.setValueAtTime(toneFilter.Q.value, t+0.220);
+    toneFilter.Q.linearRampToValueAtTime(1.050, t+0.220+1.600);
+    toneFilter.Q.linearRampToValueAtTime(0.7071, t+1.820+2.400);
+    tierGain.gain.cancelScheduledValues(t);
+    tierGain.gain.setValueAtTime(Math.max(0.0001,tierGain.gain.value), t+0.220);
+    tierGain.gain.exponentialRampToValueAtTime(ARRIVE_GAIN_PEAK, t+0.220+1.600);
+    tierGain.gain.setValueAtTime(ARRIVE_GAIN_PEAK, t+1.820+1.200);
+    tierGain.gain.exponentialRampToValueAtTime(ARRIVE_GAIN_STEADY, t+3.020+4.000);
+  }
+  function makeSlot(when){
+    var src=ctx.createBufferSource(); src.buffer=buffer;
+    var g=ctx.createGain(); g.gain.value=0;
+    src.connect(g); g.connect(toneFilter);
+    src.start(when, LOOP_START, (LOOP_END-LOOP_START)+XFADE);
+    g.gain.setValueCurveAtTime(CURVE_IN, when, XFADE);
+    g.gain.setValueAtTime(1, when+PERIOD);
+    g.gain.setValueCurveAtTime(CURVE_OUT, when+PERIOD, XFADE);
+  }
+  function armScheduler(first){
+    makeSlot(first); nextWhen=first+PERIOD;
+    if(schedTimer) clearInterval(schedTimer);
+    schedTimer=setInterval(function(){
+      if(!ctx||ctx.state!=='running') return;
+      if(ctx.currentTime>=nextWhen-1.500){ makeSlot(nextWhen); nextWhen+=PERIOD; }
+    },250);
+  }
+  function poll(){
+    var s=readState(); if(!s||!ctx) return;
+    var now=performance.now()/1000, dt=lastPollT?Math.min(0.5,now-lastPollT):0.05; lastPollT=now;
+    var steps=(typeof s.steps==='number')?s.steps:0;
+    var f=(typeof s.F==='number')?s.F:0;
+    if(prevSteps>=0 && steps>prevSteps) duck();
+    if(f>=25 && !arrived){ arrived=true; arrive(); }
+    if(f<1) arrived=false;
+    if(!arrived){
+      var k=tierOf(f);
+      if(k!==curTier){ applyTier(k, curTier<0); curTier=k; }
+    }
+    // sway correction
+    var sw=Math.abs((typeof s.sway==='number')?s.sway:0);
+    swayEnv=Math.max(sw, swayEnv*Math.exp(-dt/0.250));
+    var r=(f>=25)?0:Math.max(0,Math.min(1,(swayEnv-0.35)/1.15));
+    if(swayGain) swayGain.gain.setTargetAtTime(1.000-0.120*r, ctx.currentTime, 0.120);
+    prevSteps=steps;
+  }
+  function fetchWithRetry(url, attempt){
+    var ctrl=new AbortController(); var to=setTimeout(function(){ctrl.abort();},8000);
+    return fetch(url,{signal:ctrl.signal}).then(function(r){
+      clearTimeout(to);
+      if(!r.ok){
+        if((r.status>=500||r.status===429) && attempt<3){
+          var bases=[1.000,2.500,6.000];
+          return new Promise(function(res){ setTimeout(res, bases[attempt]*1000); }).then(function(){ return fetchWithRetry(url, attempt+1); });
+        }
+        throw new Error('http '+r.status);
+      }
+      return r.arrayBuffer();
+    }).catch(function(e){
+      clearTimeout(to);
+      if(e && /^http/.test(String(e.message||e))) throw e;
+      if(attempt>=3) throw e;
+      var bases=[1.000,2.500,6.000];
+      return new Promise(function(res){ setTimeout(res, bases[attempt]*1000); }).then(function(){ return fetchWithRetry(url, attempt+1); });
+    });
+  }
+  function start(){
+    if(started) return; started=true;
+    try{
+      var AC=window.AudioContext||window.webkitAudioContext; if(!AC) return;
+      ctx=new AC();
+      if(ctx.state==='suspended') ctx.resume();
+      toneFilter=ctx.createBiquadFilter(); toneFilter.type='lowpass'; toneFilter.frequency.value=1100; toneFilter.Q.value=0.7071;
+      tierGain=ctx.createGain(); tierGain.gain.value=TIER_GAIN[0];
+      swayGain=ctx.createGain(); swayGain.gain.value=1;
+      duckGain=ctx.createGain(); duckGain.gain.value=1;
+      masterGain=ctx.createGain(); masterGain.gain.value=0.0001;
+      toneFilter.connect(tierGain); tierGain.connect(swayGain); swayGain.connect(duckGain); duckGain.connect(masterGain); masterGain.connect(ctx.destination);
+      fetchWithRetry('bgm_main.mp3',0).then(function(ab){ return ctx.decodeAudioData(ab); }).then(function(buf){
+        buffer=buf;
+        var t0=ctx.currentTime+0.180;
+        masterGain.gain.setValueAtTime(0.0001, t0);
+        masterGain.gain.exponentialRampToValueAtTime(1.000, t0+3.200);
+        armScheduler(t0); pollTimer=setInterval(poll,50); poll();
+        window.__lyriaBgm={playing:true,ctx:ctx,duration:buf.duration};
+      }).catch(function(e){ console.warn('lyria bgm unavailable'); window.__lyriaBgm={playing:false,error:String(e)}; });
+    }catch(e){ window.__lyriaBgm={playing:false,error:String(e)}; }
+  }
+  document.addEventListener('pointerdown', start, true);
+  document.addEventListener('touchstart', start, true);
+  document.addEventListener('keydown', start, true);
+  document.addEventListener('visibilitychange', function(){
+    if(!ctx||!masterGain||!started) return;
+    if(document.hidden){
+      masterGain.gain.cancelScheduledValues(ctx.currentTime);
+      masterGain.gain.setValueAtTime(masterGain.gain.value, ctx.currentTime);
+      masterGain.gain.linearRampToValueAtTime(0.0001, ctx.currentTime+0.250);
+      suspendTimer=setTimeout(function(){ if(document.hidden&&ctx&&ctx.state==='running'){ ctx.suspend(); } },260);
+    } else if(buffer){
+      if(suspendTimer){ clearTimeout(suspendTimer); suspendTimer=null; }
+      var wasSuspended=(ctx.state==='suspended');
+      ctx.resume().then(function(){
+        setTimeout(function(){
+          if(!ctx||document.hidden) return;
+          if(wasSuspended){ nextWhen=ctx.currentTime+0.05; }
+          masterGain.gain.cancelScheduledValues(ctx.currentTime);
+          masterGain.gain.setValueAtTime(0.0001, ctx.currentTime);
+          masterGain.gain.exponentialRampToValueAtTime(1.000, ctx.currentTime+0.900);
+        },80);
+      });
+    }
+  });
+})();
+
 </script></html>
