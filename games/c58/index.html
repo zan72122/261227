@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>ベッドしたの おてて</title>
+<style>html,body,canvas{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;overscroll-behavior:none;overflow:hidden;margin:0;padding:0;background:#121629}canvas{display:block}</style>
+</head><body><canvas id="cv"></canvas>
+<script>
+"use strict";
+const W=1194,H=834,cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+function fit(){const s=Math.min(innerWidth/W,innerHeight/H);cv.width=W*devicePixelRatio;cv.height=H*devicePixelRatio;cv.style.width=(W*s)+'px';cv.style.height=(H*s)+'px';cv.style.marginLeft=((innerWidth-W*s)/2)+'px';cv.style.marginTop=((innerHeight-H*s)/2)+'px';ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);}
+addEventListener('resize',fit);fit();
+// ---------- state ----------
+const S={phase:'idle',chain:0,floated:0,particles:0,stars:0,dye:0,roomAngle:0,idleTime:0,idleStage:0,waitTime:0,waitStage:0,graspT:0,starFlash:0};
+window.state=S;
+// hand positions: hand0 at bed under, hands1-7 in an arc into the dark pocket
+const HANDS=[{x:597,y:742},{x:470,y:640},{x:700,y:610},{x:520,y:520},{x:660,y:470},{x:430,y:430},{x:740,y:390},{x:580,y:330}];
+const furn=new Array(8).fill(0); // float progress per furniture
+let pointer=null,activeId=null,audio=null,notes=[349.23,392,440,523.25,587.33,698.46,783.99,880];
+const parts=[]; // orbiting star particles {a,r,sp,size,hue}
+const dust=[]; // weightless dust motes released when furniture floats
+let retT=0,invT=0;
+function ac(){if(!audio){try{audio=new (window.AudioContext||window.webkitAudioContext)();}catch(e){}}if(audio&&audio.state==='suspended')audio.resume();}
+function tone(f,t0,dur,g){if(!audio)return;const o=audio.createOscillator(),o2=audio.createOscillator(),gn=audio.createGain();o.type='sine';o.frequency.value=f;o2.type='triangle';o2.frequency.value=f*2;const g2=audio.createGain();g2.gain.value=0.25;o.connect(gn);o2.connect(g2);g2.connect(gn);gn.connect(audio.destination);const t=audio.currentTime+t0;gn.gain.setValueAtTime(0,t);gn.gain.linearRampToValueAtTime(g,t+0.012);gn.gain.exponentialRampToValueAtTime(0.0001,t+dur);o.start(t);o2.start(t);o.stop(t+dur+0.05);o2.stop(t+dur+0.05);}
+function graspSound(i){tone(notes[i%8],0,0.55,0.16);tone(notes[(i+2)%8],0.09,0.5,0.07);}
+function returnSound(){for(let i=0;i<5;i++)tone(notes[7-i],i*0.07,0.4,0.09);}
+// ---------- input ----------
+function pos(e){const r=cv.getBoundingClientRect();return{x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height};}
+cv.addEventListener('pointerdown',e=>{if(activeId!==null)return;activeId=e.pointerId;pointer=pos(e);ac();tryGrasp();});
+cv.addEventListener('pointermove',e=>{if(e.pointerId!==activeId)return;pointer=pos(e);tryGrasp();});
+function release(){if(activeId===null)return;activeId=null;pointer=null;if(S.phase!=='idle'){S.phase='returning';retT=0;returnSound();}}
+cv.addEventListener('pointerup',release);cv.addEventListener('pointercancel',release);addEventListener('blur',release);
+function tryGrasp(){
+  if(!pointer)return;
+  if(S.phase==='idle'||S.phase==='chaining'){
+    const t=HANDS[S.chain];if(!t)return;
+    const d=Math.hypot(pointer.x-t.x,pointer.y-t.y);
+    if(d<86){
+      graspSound(S.chain);S.chain++;S.graspT=0.001;
+      for(let i=0;i<7;i++)dust.push({x:t.x+(Math.random()-0.5)*120,y:t.y+(Math.random()-0.5)*80,vy:-6-Math.random()*10,vx:(Math.random()-0.5)*6,r:1.5+Math.random()*2.2,life:1});
+      for(let i=0;i<6;i++)parts.push({a:Math.random()*6.28,r:56+Math.random()*46,sp:0.4+Math.random()*0.7,size:4+Math.random()*5,hue:Math.random()<0.5});
+      S.particles=parts.length;
+      if(S.chain>=8){S.phase='inverting';invT=0;}
+      else S.phase='chaining';
+    }
+  }
+}
+// ---------- drawing helpers ----------
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r);}
+function circle(x,y,r,c){ctx.fillStyle=c;ctx.beginPath();ctx.arc(x,y,r,0,6.29);ctx.fill();}
+function blackHand(x,y,s,squeeze){
+  ctx.save();ctx.translate(x,y);ctx.scale(s,s*(squeeze||1));
+  // wrist/arm downward
+  ctx.fillStyle='#1E2030';rr(-20,18,40,64,18);ctx.fill();
+  // palm
+  ctx.beginPath();ctx.ellipse(0,0,35,39,0,0,6.29);ctx.fill();
+  // thumb sticking out to the side
+  ctx.beginPath();ctx.ellipse(-44,-2,11,20,-0.7,0,6.29);ctx.fill();
+  // five round fingers (varied lengths)
+  const fx=[-32,-16,0,16,32],fl=[22,34,42,33,21];
+  for(let i=0;i<5;i++){ctx.beginPath();ctx.ellipse(fx[i],-40-fl[i]*0.28,10.5,fl[i]*0.62,fx[i]*0.012,0,6.29);ctx.fill();}
+  ctx.strokeStyle='rgba(255,240,214,0.55)';ctx.lineWidth=2.5;ctx.beginPath();ctx.ellipse(0,0,35,39,0,0,6.29);ctx.stroke();
+  ctx.restore();
+}
+function playerHand(x,y,dye,wave){
+  // mix cream -> black by dye
+  const c1=[255,230,208],c2=[30,32,48],m=c1.map((v,i)=>Math.round(v+(c2[i]-v)*dye));
+  const col=`rgb(${m[0]},${m[1]},${m[2]})`;
+  ctx.save();ctx.translate(x,y);if(wave)ctx.rotate(Math.sin(performance.now()/280)*0.08);
+  ctx.fillStyle=col;rr(-19,16,38,70,17);ctx.fill();
+  ctx.beginPath();ctx.ellipse(0,0,34,38,0,0,6.29);ctx.fill();
+  ctx.beginPath();ctx.ellipse(-42,-2,10.5,19,-0.7,0,6.29);ctx.fill();
+  const fx=[-30,-15,0,15,30],fl=[20,32,40,31,19];
+  for(let i=0;i<5;i++){ctx.beginPath();ctx.ellipse(fx[i],-38-fl[i]*0.26,10,fl[i]*0.6,fx[i]*0.012,0,6.29);ctx.fill();}
+  ctx.strokeStyle=dye>0.5?'rgba(255,240,214,0.55)':'#F3C5A8';ctx.lineWidth=2.5;ctx.beginPath();ctx.ellipse(0,0,34,38,0,0,6.29);ctx.stroke();
+  ctx.restore();
+}
+function drawLamp(x,y){ctx.fillStyle='#5b4636';rr(x-4,y+52,8,58,3);ctx.fill();rr(x-26,y+106,52,8,3);ctx.fill();
+  const g=ctx.createRadialGradient(x,y+18,4,x,y+18,66);g.addColorStop(0,'rgba(255,214,130,0.85)');g.addColorStop(1,'rgba(255,214,130,0)');ctx.fillStyle=g;ctx.beginPath();ctx.arc(x,y+18,66,0,6.29);ctx.fill();
+  ctx.fillStyle='#FFB84D';ctx.beginPath();ctx.moveTo(x-24,y+44);ctx.lineTo(x+24,y+44);ctx.lineTo(x+13,y-16);ctx.lineTo(x-13,y-16);ctx.closePath();ctx.fill();ctx.fillStyle='#FFE29A';for(let i=-1;i<=1;i++)circle(x+i*11,y+16,3.2,'#FFE29A');}
+function drawBlocks(x,y){const cols=['#EF6461','#F4A259','#5B8E7D','#6C9BD2'];const sh=[[0,0,34],[38,0,34],[19,-30,30],[19,4,0]];
+  // three squares + triangle
+  ctx.fillStyle=cols[0];rr(x-38,y-6,34,34,6);ctx.fill();ctx.fillStyle=cols[1];rr(x+4,y-6,34,34,6);ctx.fill();
+  ctx.fillStyle=cols[2];rr(x-17,y-40,34,34,6);ctx.fill();ctx.fillStyle=cols[3];ctx.beginPath();ctx.moveTo(x+22,y-40);ctx.lineTo(x+56,y-40);ctx.lineTo(x+39,y-70);ctx.closePath();ctx.fill();
+  circle(x-21,y+11,5,'#fff');circle(x+21,y+11,5,'#fff');}
+function drawBear(x,y){ctx.fillStyle='#B08968';circle(x-26,y-38,13,'#B08968');circle(x+26,y-38,13,'#B08968');circle(x-26,y-38,6,'#DDB892');circle(x+26,y-38,6,'#DDB892');
+  ctx.beginPath();ctx.ellipse(x,y+16,36,34,0,0,6.29);ctx.fill();ctx.beginPath();ctx.ellipse(x,y-16,30,28,0,0,6.29);ctx.fill();
+  ctx.beginPath();ctx.ellipse(x,y+22,18,20,0,0,6.29);ctx.fillStyle='#DDB892';ctx.fill();
+  circle(x-11,y-20,4,'#2b2b2b');circle(x+11,y-20,4,'#2b2b2b');ctx.beginPath();ctx.ellipse(x,y-8,7,5,0,0,6.29);ctx.fillStyle='#2b2b2b';ctx.fill();
+  ctx.strokeStyle='#2b2b2b';ctx.lineWidth=2;ctx.beginPath();ctx.arc(x,y-2,8,0.3,2.8);ctx.stroke();}
+function drawHorse(x,y){ctx.strokeStyle='#8A5A33';ctx.lineWidth=9;ctx.beginPath();ctx.arc(x,y+44,58,0.15*Math.PI,0.85*Math.PI);ctx.stroke();
+  ctx.fillStyle='#C68B4E';rr(x-52,y-28,104,30,13);ctx.fill();rr(x-46,y-2,10,34,4);ctx.fill();rr(x+36,y-2,10,34,4);ctx.fill();
+  ctx.beginPath();ctx.moveTo(x+34,y-26);ctx.lineTo(x+62,y-58);ctx.lineTo(x+76,y-50);ctx.lineTo(x+52,y-16);ctx.closePath();ctx.fill();
+  circle(x+60,y-46,3.5,'#2b2b2b');ctx.fillStyle='#7A4A21';rr(x-58,y-34,16,26,6);ctx.fill();ctx.fillStyle='#D94F4F';rr(x-8,y-40,30,14,6);ctx.fill();}
+function drawShelf(x,y){ctx.fillStyle='#8A5A33';rr(x-70,y-80,140,160,8);ctx.fill();ctx.fillStyle='#6E4525';rr(x-60,y-70,120,66,4);ctx.fill();rr(x-60,y+4,120,66,4);ctx.fill();
+  const cols=['#EF6461','#F4D35E','#5B8E7D','#6C9BD2','#EE964B','#9B5DE5'];
+  for(let i=0;i<5;i++){ctx.fillStyle=cols[i];rr(x-54+i*23,y-64,17,58,3);ctx.fill();}
+  for(let i=0;i<4;i++){ctx.fillStyle=cols[(i+3)%6];rr(x-54+i*28,y+10,20,58,3);ctx.fill();}}
+function drawToyBox(x,y){ctx.fillStyle='#5B8E7D';rr(x-66,y-30,132,66,10);ctx.fill();ctx.fillStyle='#49796A';rr(x-72,y-40,144,20,8);ctx.fill();
+  circle(x-28,y-48,17,'#EF6461');ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(x-34,y-54,5,0,6.29);ctx.fill();
+  ctx.fillStyle='#F4D35E';rr(x+8,y-58,52,20,6);ctx.fill();circle(x+18,y-34,6,'#333');circle(x+50,y-34,6,'#333');ctx.fillStyle='#333';rr(x+28,y-66,10,10,2);ctx.fill();
+  circle(x-40,y+4,6,'#F4D35E');circle(x+44,y+10,6,'#F4D35E');}
+function drawDesk(x,y){ctx.fillStyle='#A9713F';rr(x-88,y-24,176,14,4);ctx.fill();rr(x-80,y-10,10,58,3);ctx.fill();rr(x+70,y-10,10,58,3);ctx.fill();
+  ctx.fillStyle='#EF6461';rr(x-52,y-52,34,28,4);ctx.fill();ctx.fillStyle='#6C9BD2';rr(x-12,y-48,28,24,4);ctx.fill();
+  circle(x+44,y-34,11,'#FFD166');ctx.fillStyle='#5B8E7D';rr(x+72,y-6,44,10,4);ctx.fill();rr(x+80,y+4,8,34,3);ctx.fill();rr(x+100,y+4,8,34,3);ctx.fill();ctx.beginPath();ctx.ellipse(x+94,y-12,26,10,0,0,6.29);ctx.fill();}
+function drawBed(x,y,big){
+  const w=big?470:470,h=200;ctx.save();ctx.translate(x,y);
+  ctx.fillStyle='#7A4A21';rr(-w/2,-40,16,150,6);ctx.fill();rr(w/2-16,-64,16,174,6);ctx.fill();
+  circle(-w/2+8,-52,13,'#C68B4E');circle(w/2-8,-76,13,'#C68B4E');
+  ctx.fillStyle='#F6E7D8';rr(-w/2+6,-6,w-12,84,14);ctx.fill();
+  ctx.fillStyle='#FFF7EA';rr(-w/2+22,-34,120,52,16);ctx.fill();
+  ctx.fillStyle='#7FB3E8';rr(-w/2+130,-22,w-150,96,14);ctx.fill();
+  ctx.fillStyle='#FFD166';for(let i=0;i<5;i++){const sx=-w/2+170+i*58,sy=6+((i%2)*26);ctx.beginPath();for(let k=0;k<10;k++){const a=-Math.PI/2+k*Math.PI/5,r=k%2?5:11;ctx[k?'lineTo':'moveTo'](sx+Math.cos(a)*r,sy+Math.sin(a)*r);}ctx.closePath();ctx.fill();}
+  // dark pocket under bed
+  const g=ctx.createLinearGradient(0,78,0,118);g.addColorStop(0,'rgba(10,10,24,0.95)');g.addColorStop(1,'rgba(10,10,24,1)');ctx.fillStyle=g;rr(-w/2+4,76,w-8,42,10);ctx.fill();
+  ctx.restore();
+}
+const FURN=[
+ {draw:drawLamp,x:845,y:500},{draw:drawBlocks,x:250,y:655},{draw:drawBear,x:880,y:615},
+ {draw:drawHorse,x:150,y:545},{draw:drawShelf,x:1062,y:420},{draw:drawToyBox,x:1055,y:615},
+ {draw:drawDesk,x:300,y:585},{draw:drawBed,x:597,y:560}
+];
+const FLOATY=[210,300,250,340,210,300,250,430];
+function drawRoom(t){
+  // wall & floor
+  ctx.fillStyle='#1F294D';ctx.fillRect(-500,-500,W+1000,H+1000);
+  ctx.fillStyle='#3D2E3C';ctx.fillRect(-500,640,W+1000,700);
+  ctx.fillStyle='#54382E';for(let i=0;i<14;i++)ctx.fillRect(-400+i*150,640+((i%3)*8),110,5);
+  // window with moon, stars, constellation
+  ctx.save();ctx.translate(880,205);
+  ctx.fillStyle='#8A5A33';rr(-125,-145,250,290,90);ctx.fill();
+  const wg=ctx.createRadialGradient(0,0,30,0,0,190);wg.addColorStop(0,'#2B3A6E');wg.addColorStop(1,'#131B36');ctx.fillStyle=wg;rr(-112,-132,224,264,80);ctx.fill();
+  ctx.save();rr(-112,-132,224,264,80);ctx.clip();
+  for(let i=0;i<24;i++){const sx=-100+((i*67)%200),sy=-120+((i*89)%230);const tw=0.5+0.5*Math.sin(t*1.4+i*1.7);ctx.globalAlpha=0.35+0.5*tw;circle(sx,sy,2.2,'#FFF3B8');}
+  ctx.globalAlpha=1;ctx.fillStyle='#FFF3B8';ctx.beginPath();ctx.moveTo(-34,-90);ctx.quadraticCurveTo(-92,-62,-34,-34);ctx.quadraticCurveTo(-58,-62,-34,-90);ctx.closePath();ctx.fill();
+  // constellation: golden hand of stars
+  const cpos=[[-10,60],[28,38],[52,6],[44,-34],[8,-52],[-30,-38],[-52,2],[-38,44],[6,86],[44,74],[74,30],[80,-14]];
+  ctx.strokeStyle='rgba(255,209,102,0.75)';ctx.lineWidth=1.6;
+  if(S.stars>1){ctx.beginPath();for(let i=0;i<S.stars;i++){const p=cpos[i];i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]);}ctx.stroke();}
+  for(let i=0;i<S.stars;i++){const p=cpos[i];const pl=1+0.25*Math.sin(t*2+i)+(S.starFlash>0?0.6:0);ctx.fillStyle='#FFD166';ctx.beginPath();for(let k=0;k<10;k++){const a=-Math.PI/2+k*Math.PI/5,r=(k%2?4:9)*pl;ctx[k?'lineTo':'moveTo'](p[0]+Math.cos(a)*r,p[1]+Math.sin(a)*r);}ctx.closePath();ctx.fill();}
+  ctx.restore();ctx.restore();
+  // moonlight shaft
+  ctx.fillStyle='rgba(255,243,184,0.10)';ctx.beginPath();ctx.moveTo(790,330);ctx.lineTo(1010,330);ctx.lineTo(1120,650);ctx.lineTo(700,650);ctx.closePath();ctx.fill();
+  // rug
+  ctx.fillStyle='#6E3B5C';ctx.beginPath();ctx.ellipse(430,690,210,44,0,0,6.29);ctx.fill();ctx.fillStyle='#86507A';ctx.beginPath();ctx.ellipse(430,690,160,30,0,0,6.29);ctx.fill();
+  // ceiling lamp (hangs from top)
+  ctx.strokeStyle='#C9A86A';ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(520,0);ctx.lineTo(520,44);ctx.stroke();
+  ctx.fillStyle='#FFD166';ctx.beginPath();ctx.moveTo(492,74);ctx.lineTo(548,74);ctx.lineTo(532,44);ctx.lineTo(508,44);ctx.closePath();ctx.fill();
+  // picture frame
+  ctx.fillStyle='#8A5A33';rr(90,120,110,84,6);ctx.fill();ctx.fillStyle='#BEE3F8';rr(98,128,94,68,4);ctx.fill();circle(128,158,11,'#FFD166');ctx.fillStyle='#5B8E7D';ctx.beginPath();ctx.moveTo(98,196);ctx.lineTo(140,158);ctx.lineTo(168,196);ctx.closePath();ctx.fill();
+}
+// ---------- update ----------
+let last=performance.now();
+function frame(now){
+  const dt=Math.min(0.05,(now-last)/1000);last=now;const t=now/1000;
+  if(S.phase==='idle'){S.idleTime+=dt;S.idleStage=S.idleTime<4?0:S.idleTime<10?1:S.idleTime<18?2:3;}
+  if(S.phase==='waiting'){S.waitTime+=dt;S.waitStage=S.waitTime<3?0:S.waitTime<7?1:2;}
+  // furniture float follows chain
+  for(let i=0;i<8;i++){const target=(S.phase==='returning')?0:(S.chain>i?1:0);furn[i]+= (target-furn[i])*Math.min(1,dt*2.2);if(Math.abs(target-furn[i])<0.01)furn[i]=target;}
+  S.floated=furn.filter(v=>v>0.9).length;S.particles=parts.length;
+  if(S.phase==='inverting'){invT+=dt;const k=Math.min(1,invT/1.2);S.roomAngle=18+(180-18)*(k*k*(3-2*k));S.dye=Math.min(1,Math.max(0,(invT-0.9)/1.4));if(invT>2.4){S.phase='waiting';S.waitTime=0;S.stars=Math.min(12,S.stars+1);S.starFlash=1.2;if(audio){tone(349.23,0,1.1,0.1);tone(440,0.1,1.1,0.09);tone(523.25,0.2,1.1,0.09);tone(698.46,0.3,1.2,0.08);}}}
+  if(S.phase==='waiting'&&S.dye<1)S.dye=Math.min(1,S.dye+dt/1.2);
+  if(S.starFlash>0)S.starFlash-=dt;
+  if(S.phase==='returning'){retT+=dt;const k=Math.min(1,retT/0.8);const e=1-k*k;S.roomAngle=180*e*(S.roomAngle>90?1:S.roomAngle/180);if(S.roomAngle>90)S.roomAngle=180*e;else S.roomAngle*=e;S.dye*=e;if(k>=0.55&&S.chain>0){S.chain=0;parts.length=0;}
+    if(k>=1){S.phase='idle';S.idleTime=0;S.chain=0;S.roomAngle=0;S.dye=0;parts.length=0;}}
+  if(S.graspT>0)S.graspT+=dt*3;
+  // ----- draw -----
+  ctx.clearRect(0,0,W,H);
+  ctx.save();ctx.translate(W/2,H/2);ctx.rotate(-S.roomAngle*Math.PI/180);ctx.translate(-W/2,-H/2);
+  drawRoom(t);
+  // furniture (bed drawn in place too; floating copies rise)
+  for(let i=0;i<8;i++){const F=FURN[i];const f=furn[i];
+    if(i===7){ // bed stays as the anchor furniture, tilts slightly when floated
+      ctx.save();ctx.translate(F.x,F.y-f*36);ctx.rotate(Math.sin(t*0.9)*0.01+f*0.06);ctx.translate(-F.x,-F.y);F.draw(F.x,F.y,true);ctx.restore();continue;}
+    ctx.save();const fy=F.y-f*(F.y-FLOATY[i]);ctx.translate(F.x,fy);ctx.rotate(Math.PI*f);ctx.translate(-F.x,-fy);F.draw(F.x,fy);ctx.restore();
+    if(f>0.05){ctx.fillStyle='rgba(0,0,0,0.18)';ctx.beginPath();ctx.ellipse(F.x,672,52,9,0,0,6.29);ctx.fill();}
+  }
+  // dark pocket arches under bed
+  for(let i=0;i<8;i++){ctx.strokeStyle=`rgba(255,214,150,${0.05+ (S.chain>i?0.13:0)})`;ctx.lineWidth=3;ctx.beginPath();ctx.ellipse(597,768,90+i*26,26+i*9,0,Math.PI,0);ctx.stroke();}
+  // chain arms + grasped hands
+  if(S.chain>0&&S.phase!=='waiting'){
+    ctx.strokeStyle='#1E2030';ctx.lineWidth=20;ctx.lineCap='round';ctx.lineJoin='round';ctx.beginPath();
+    const pts=[[HANDS[0].x,HANDS[0].y+50]];for(let i=0;i<S.chain;i++)pts.push([HANDS[i].x,HANDS[i].y+44]);
+    if(pointer&&(S.phase==='chaining'))pts.push([pointer.x,pointer.y+30]);
+    ctx.moveTo(pts[0][0],pts[0][1]);
+    for(let i=1;i<pts.length-1;i++){const mx=(pts[i][0]+pts[i+1][0])/2,my=(pts[i][1]+pts[i+1][1])/2;ctx.quadraticCurveTo(pts[i][0],pts[i][1],mx,my);}
+    if(pts.length>1)ctx.lineTo(pts[pts.length-1][0],pts[pts.length-1][1]);
+    ctx.stroke();
+    for(let i=0;i<S.chain;i++){const hh=HANDS[i];blackHand(hh.x,hh.y,0.82,1);}
+  }
+  // next target hand (pulsing halo)
+  if(S.phase==='idle'||S.phase==='chaining'){
+    const tg=HANDS[S.chain];const pl=1+0.1*Math.sin(t*3);
+    ctx.strokeStyle='rgba(255,230,170,0.8)';ctx.lineWidth=3;ctx.beginPath();ctx.arc(tg.x,tg.y,64*pl,0,6.29);ctx.stroke();
+    let sq=1;if(S.graspT>0&&S.graspT<1)sq=1-0.18*Math.sin(S.graspT*Math.PI);
+    // idle finger wave / sway by stage
+    ctx.save();ctx.translate(tg.x,tg.y);if(S.phase==='idle'&&S.idleStage>=2)ctx.rotate(Math.sin(t*1.1)*0.16);ctx.translate(-tg.x,-tg.y);
+    blackHand(tg.x,tg.y+(S.phase==='idle'?Math.sin(t*(S.idleStage>=3?1.43:2.4))*4:0),0.82,sq);ctx.restore();
+    // sleepy breath bubbles in idle stage 4
+    if(S.phase==='idle'&&S.idleStage>=3){for(let i=0;i<2;i++){const by=tg.y-70-((t*14+i*36)%70);ctx.globalAlpha=0.5-((t*14+i*36)%70)/160;circle(tg.x+30+Math.sin(t+i*2)*8,by,7,'#AFCBFF');}ctx.globalAlpha=1;}
+  }
+  // weightless dust motes
+  for(let i=dust.length-1;i>=0;i--){const d=dust[i];d.x+=d.vx*dt;d.y+=d.vy*dt;d.life-=dt*0.25;if(d.life<=0){dust.splice(i,1);continue;}ctx.globalAlpha=0.35*d.life;circle(d.x,d.y,d.r,'#FFE9B8');}
+  ctx.globalAlpha=1;S.dust=dust.length;
+  // orbiting particles around chain
+  for(const p of parts){p.a+=dt*p.sp;const cx=S.chain?HANDS[Math.min(S.chain-1,7)].x:597,cy=S.chain?HANDS[Math.min(S.chain-1,7)].y:742;
+    const px=cx+Math.cos(p.a)*p.r,py=cy+Math.sin(p.a)*p.r*0.6;
+    ctx.fillStyle=p.hue?'#FFD166':'#FFF3B8';ctx.beginPath();for(let k=0;k<10;k++){const a=-Math.PI/2+k*Math.PI/5,r=k%2?p.size*0.45:p.size;ctx[k?'lineTo':'moveTo'](px+Math.cos(a)*r,py+Math.sin(a)*r);}ctx.closePath();ctx.fill();}
+  ctx.restore();
+  // waiting phase: a visitor's small cream hand comes down from the inverted bed toward my black hand
+  if(S.phase==='waiting'&&S.waitStage>=1){const ap=S.waitStage>=2?1:0.45;ctx.save();ctx.globalAlpha=ap;playerHand(668,392+34*ap+Math.sin(t*1.3)*4,0,false);ctx.restore();}
+  // player hand (on top, unrotated)
+  if(pointer){
+    if(S.phase==='waiting'){ // my black hand stays at the inverted bed's dark pocket, swaying a little with the finger
+      ctx.strokeStyle='#1E2030';ctx.lineWidth=20;ctx.lineCap='round';ctx.beginPath();ctx.moveTo(597,300);ctx.lineTo(597+(pointer.x-597)*0.08,392);ctx.stroke();
+      playerHand(597+(pointer.x-597)*0.08,428+(pointer.y-742)*0.05,1,true);}
+    else playerHand(pointer.x,pointer.y,Math.max(S.dye,S.chain/8*0.8),false);
+  } else if(S.phase==='waiting'){ctx.strokeStyle='#1E2030';ctx.lineWidth=20;ctx.lineCap='round';ctx.beginPath();ctx.moveTo(597,300);ctx.lineTo(597,392);ctx.stroke();playerHand(597,428,1,true);}
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script></body></html>
