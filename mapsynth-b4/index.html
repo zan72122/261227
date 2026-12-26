@@ -46,8 +46,8 @@ for(let i=0;i<7;i++){const w=4+((i*29)%3),h=3.5+((i*17)%4);const bld=new THREE.M
 for(let i=0;i<5;i++){const pole=new THREE.Mesh(new THREE.CylinderGeometry(.06,.06,3),new THREE.MeshStandardMaterial({color:0x222222})); pole.position.set(-16+i*8,1.5,1.2); scene.add(pole);
  const lamp=new THREE.Mesh(new THREE.SphereGeometry(.16,10,10),new THREE.MeshBasicMaterial({color:0xffd9a0})); lamp.position.set(-16+i*8,3.05,1.2); scene.add(lamp);
  const pl=new THREE.PointLight(0xffbe78,14,11,1.8); pl.position.copy(lamp.position); scene.add(pl);}
-const VIEWS={wide:[[13,7.5,20],[0,1.2,2]],ground:[[2.6,1.5,7.6],[0,0,4.6]],cobble:[[1.7,1.05,6.4],[0,0,4.4]],rock:[[4.4,2.0,13.6],[0,1.1,9.4]]};
-function go(v){const d=VIEWS[v]||VIEWS.wide; camera.position.set(...d[0]); controls.target.set(...d[1]); controls.update();}
+const VIEWS={wide:[[15,8.5,27],[0,1,1]],ground:[[-5.6,1.15,1.8],[-6.6,0,-2.6]],cobble:[[2.4,0.8,8.2],[0.2,0.02,4.0]],rock:[[1.6,1.7,15.2],[0,1.2,9.6]]};
+function go(v){const d=VIEWS[v]||VIEWS.wide; camera.position.set(...d[0]); controls.target.set(...d[1]); controls.update(); document.getElementById('tag').textContent='MapSynth実地試験 view='+v+'：地面=park_dirt／石畳=cobblestone_01／岩=rock_wall_08';}
 document.querySelectorAll('#ui button').forEach(b=>b.onclick=()=>{location.hash=b.dataset.v; go(b.dataset.v);});
 go((location.hash||'#wide').slice(1));
 addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
