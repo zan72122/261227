@@ -1106,5 +1106,126 @@ addEventListener('pointerup',()=>{drag2=null;panDrag=null;},true);
 requestAnimationFrame(frame);
 })();
 </script>
+<script>
+(() => {
+  "use strict";
+
+  const AudioContext = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContext || window.__lyriaBgm) return;
+
+  const BASE_GAIN = 0.22;
+  const gestures = ["pointerdown", "touchstart", "keydown"];
+  let ctx;
+
+  async function fetchAudio() {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await fetch("bgm_main.mp3");
+        if (!response.ok) throw new Error(`BGM HTTP ${response.status}`);
+        return await response.arrayBuffer();
+      } catch (error) {
+        if (attempt === 3) throw error;
+        await new Promise(resolve => setTimeout(resolve, 500 * 2 ** attempt));
+      }
+    }
+  }
+
+  function unit(value) {
+    return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
+  }
+
+  function readMix() {
+    const { strokes, gloss, stripes } = window.state ?? {};
+    const count = Number.isFinite(strokes) && strokes >= 0 ? Math.floor(strokes) : null;
+    let gain = BASE_GAIN;
+    if (count === 0) gain = 0.18;
+    else if (count !== null && count < 10) gain = 0.20;
+    else if (count >= 30) gain = 0.25;
+    const cutoff = 1800 + 6000 * unit(gloss) + 4200 * unit(stripes);
+    return { count, gain, cutoff };
+  }
+
+  function play(buffer) {
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+    source.loopStart = 0;
+    source.loopEnd = buffer.duration;
+
+    const filter = ctx.createBiquadFilter();
+    const level = ctx.createGain();
+    const duck = ctx.createGain();
+    const fade = ctx.createGain();
+    let previous = readMix();
+    filter.type = "lowpass";
+    filter.frequency.value = previous.cutoff;
+    level.gain.value = previous.gain;
+    duck.gain.value = 1;
+    fade.gain.value = 0;
+    source.connect(filter).connect(level).connect(duck).connect(fade).connect(ctx.destination);
+
+    const startTime = ctx.currentTime;
+    fade.gain.setValueAtTime(0, startTime);
+    fade.gain.linearRampToValueAtTime(1, startTime + 2.5);
+    source.start(startTime);
+
+    setInterval(() => {
+      if (document.hidden) return;
+      const mix = readMix();
+      const now = ctx.currentTime;
+      if (mix.gain !== previous.gain) {
+        level.gain.setTargetAtTime(mix.gain, now, 0.03);
+      }
+      if (mix.cutoff !== previous.cutoff) {
+        filter.frequency.setTargetAtTime(mix.cutoff, now, 0.08);
+      }
+      if (previous.count !== null && mix.count > previous.count) {
+        // Renew the hold without stacking attenuation or interrupting the fade.
+        duck.gain.cancelScheduledValues(now);
+        duck.gain.setValueAtTime(0.5, now);
+        duck.gain.setValueAtTime(0.5, now + 0.3);
+        duck.gain.linearRampToValueAtTime(1, now + 0.34);
+      }
+      previous = mix;
+    }, 100);
+
+    window.__lyriaBgm = { playing: true, ctx, duration: buffer.duration };
+  }
+
+  function syncVisibility() {
+    const change = document.hidden ? ctx.suspend() : ctx.resume();
+    change.catch(error => console.warn("BGM visibility change failed", error));
+  }
+
+  async function start() {
+    if (document.hidden) return;
+    if (ctx) {
+      if (ctx.state === "suspended") syncVisibility();
+      return;
+    }
+    try {
+      ctx = new AudioContext();
+      document.addEventListener("visibilitychange", syncVisibility);
+      // Request playback within the gesture, before waiting for the file.
+      const [, buffer] = await Promise.all([
+        ctx.resume(),
+        fetchAudio().then(bytes => ctx.decodeAudioData(bytes)),
+      ]);
+      play(buffer);
+    } catch (error) {
+      document.removeEventListener("visibilitychange", syncVisibility);
+      if (ctx) ctx.close().catch(() => {});
+      console.warn("BGM startup failed", error);
+    } finally {
+      for (const event of gestures) window.removeEventListener(event, start, true);
+    }
+  }
+
+  for (const event of gestures) {
+    window.addEventListener(event, start, { capture: true, passive: true });
+  }
+})();
+
+</script>
 </body>
 </html>
