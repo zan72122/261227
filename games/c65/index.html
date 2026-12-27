@@ -1,0 +1,1424 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>きゅうきゅうしゃ、ぜんぶ あけてみよう</title>
+<style>
+*{box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;background:#99dbf0;touch-action:none}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+</style>
+</head>
+<body>
+<script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+<script>
+'use strict';
+(()=>{
+/*
+  画面には文字を出さない。進行は requested (受けたタップ数) と t (動作の時刻) で管理。
+  ボンネット → サイドの棚 → 跳ね上げ扉と担架。前の箇所は開いたままにする。
+  各段階の完了時に確認灯が一つ緑になり、金色の星が一つ運転席のくぼみに残る。
+  点検員が次の場所まで歩き、指と輪で次のタップを誘う。全開後は右上の矢印で戻る。
+
+  エンジンはホースと配線10本、吸気管6本、プーリー3個、放熱フィン16枚。
+  棚はモニター1台、接続線4本、聴診器1本、ボトル4本、救急バッグ1個、
+  包帯3巻、タオル3枚。担架はガイド車輪4個、赤いブレーキ付きのキャスター4個。
+  駐車場はカラーコーン4個、木21本、花壇8か所に花24輪。
+*/
+const T=THREE, V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z), PI=Math.PI, TAU=2*PI;
+const clamp=(n,a=0,b=1)=>Math.min(b,Math.max(a,n)), mix=(a,b,t)=>a+(b-a)*t;
+function ease(t){t=clamp(t);return t*t*(3-2*t)}
+const span=(t,a,b)=>ease((t-a)/(b-a)), wave=(t,a,b)=>Math.sin(PI*clamp((t-a)/(b-a)));
+let seed=3465;
+function rand(){seed=(1664525*seed+1013904223)>>>0;return seed/4294967296}
+const renderer=new T.WebGLRenderer({antialias:true,alpha:false,powerPreference:'high-performance'});
+renderer.outputColorSpace=T.SRGBColorSpace;
+renderer.toneMapping=T.ACESFilmicToneMapping;
+renderer.toneMappingExposure=1.03;
+renderer.shadowMap.enabled=true;
+renderer.shadowMap.type=T.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+const scene=new T.Scene(), camera=new T.PerspectiveCamera(32,1,.08,115);
+scene.add(camera);
+scene.background=new T.Color(0xabe3fa);
+scene.fog=new T.Fog(0xbae5f1,21,48);
+// Soft sky and bright windows reflected in painted metal. Procedural illumination only.
+function daylight(){
+ const W=256,H=128,data=new Uint8Array(W*H*4);
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+   const t=y/(H-1),j=(y*W+x)*4;
+   const v=.047+.122*span(t,.38,.56)+.101*span(t,.55,.93);
+   const strip=(x%64>8&&x%64<23&&t>.531&&t<.71)||(t>.855&&t<.905);
+   const strength=strip ? 0.78 : v;
+   data[j]=Math.floor(222*strength);data[j+1]=Math.floor(237*strength);
+   data[j+2]=Math.floor(255*strength);data[j+3]=255;
+ }
+ const env=new T.DataTexture(data,W,H,T.RGBAFormat);
+ env.mapping=T.EquirectangularReflectionMapping;
+ env.magFilter=env.minFilter=T.LinearFilter;env.needsUpdate=true;
+ scene.environment=env;
+}
+daylight();
+const atmosphere=new T.Mesh(new T.SphereGeometry(86,40,24),new T.ShaderMaterial({
+ side:T.BackSide,depthWrite:false,
+ vertexShader:`varying float height;
+ void main(){height=position.y/86.;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+ fragmentShader:`varying float height;
+ void main(){gl_FragColor=vec4(mix(vec3(.783,.948,1.),vec3(.302,.722,.949),smoothstep(-.092,.235,height)),1.);}`
+}));
+atmosphere.renderOrder=-2;scene.add(atmosphere);
+const skyLight=new T.HemisphereLight(0xe1f5ff,0xffe3c9,1.26);
+scene.add(skyLight);
+const sun=new T.DirectionalLight(0xffedcf,2.15);
+sun.position.set(-6,11,6);sun.castShadow=true;
+Object.assign(sun.shadow.camera,{left:-10,right:10,bottom:-8,top:8,near:.5,far:36});
+sun.shadow.camera.updateProjectionMatrix();
+sun.shadow.mapSize.set(1536,1536);
+sun.shadow.bias=-.00028;sun.shadow.normalBias=.018;sun.shadow.radius=3;
+scene.add(sun);
+const rim=new T.DirectionalLight(0xc8eeff,1.2);
+rim.position.set(3,5,-7);scene.add(rim);
+
+// Geometry helpers. All dimensions are in the same model space, with Y up.
+function add(p,o,x=0,y=0,z=0){p.add(o);o.position.set(x,y,z);return o}
+const group=(p,x,y,z)=>add(p,new T.Group(),x,y,z);
+const mats=new Map(),geos=new Map();
+function mat(color,rough=.52,metal=0,emission=0,strength=0){
+ const key=[color,rough,metal,emission,strength].join('/');
+ if(!mats.has(key))mats.set(key,new T.MeshStandardMaterial({
+   color,roughness:rough,metalness:metal,emissive:emission,emissiveIntensity:strength
+ }));
+ return mats.get(key);
+}
+function geo(key,build){if(!geos.has(key))geos.set(key,build());return geos.get(key)}
+function mesh(p,g,m,x,y,z){
+ const a=add(p,new T.Mesh(g,m.isMaterial?m:mat(m)),x,y,z);
+ a.castShadow=true;a.receiveShadow=true;return a;
+}
+const white=mat(0xfffdf3,.28,.06), pearl=mat(0xe4f4fb,.31,.09), red=mat(0xe71b30,.26,.08);
+const cherry=mat(0x950d29,.35),orange=mat(0xff790b,.34),sunny=mat(0xffc326,.32);
+const steel=mat(0xa2baca,.26,.54),chrome=mat(0xe1f1fa,.19,.55),slate=mat(0x486078,.39,.28);
+const ink=mat(0x122943,.46),rubber=mat(0x192437,.77),navy=mat(0x22466b,.47),deep=mat(0x0b1930,.48);
+const blue=mat(0x2184cc,.34), lagoon=mat(0x039ea9,.36),mint=mat(0x3ae3c2,.36);
+const glass=mat(0x166089,.176,.23),gleam=mat(0x87d8ed,.24,.19);
+const snow=mat(0xfffefa,.26,0,0xfff6da,.25);
+function rounded(w,h,d,r,n){
+ const steps=2*n+1,g=new T.BoxGeometry(w,h,d,steps,steps,steps);
+ const pos=g.attributes.position,nor=g.attributes.normal;
+ const sizes=[w,h,d],q=V(),c=V();
+ for(let i=0;i<pos.count;i++){
+   q.fromBufferAttribute(pos,i);
+   for(let j=0;j<3;j++){
+     const v=q.getComponent(j),s=Math.sign(v);
+     c.setComponent(j,s*(sizes[j]*.5-r));
+     q.setComponent(j,s*clamp((Math.abs(v)*steps/sizes[j]-.5)/n));
+   }
+   q.normalize();nor.setXYZ(i,q.x,q.y,q.z);
+   c.addScaledVector(q,r);pos.setXYZ(i,c.x,c.y,c.z);
+ }
+ return g;
+}
+function box(p,m,x,y,z,w,h,d,r=0,n=1){
+ r=Math.min(r,w*.498,h*.498,d*.498);
+ if(!r){const a=mesh(p,geo('unit',()=>new T.BoxGeometry()),m,x,y,z);a.scale.set(w,h,d);return a}
+ return mesh(p,geo('b'+[w,h,d,r,n],()=>rounded(w,h,d,r,n)),m,x,y,z);
+}
+function ball(p,m,x,y,z,a,b=a,c=a,seg=16){
+ const o=mesh(p,geo('s'+seg,()=>new T.SphereGeometry(1,seg,Math.max(6,Math.round(seg*.65)))),m,x,y,z);
+ o.scale.set(a,b,c);return o;
+}
+function cyl(p,m,x,y,z,r,len,axis='y',count=20,ratio=1){
+ const o=mesh(p,geo('c'+[count,ratio],()=>new T.CylinderGeometry(ratio,1,1,count)),m,x,y,z);
+ o.scale.set(r,len,r);
+ if(axis==='z')o.rotation.x=PI/2;
+ if(axis==='x')o.rotation.z=-PI/2;
+ return o;
+}
+function hoop(p,m,x,y,z,r,t,axis='z',count=32,arc=TAU){
+ const o=mesh(p,geo('r'+[r,t,count,arc],()=>new T.TorusGeometry(r,t,8,count,arc)),m,x,y,z);
+ if(axis==='x')o.rotation.y=PI/2;
+ if(axis==='y')o.rotation.x=PI/2;
+ return o;
+}
+const up=V(0,1,0);
+function connect(o,a,b){
+ o.position.copy(a).lerp(b,.5);
+ const dir=b.clone().sub(a);
+ o.scale.y=Math.max(.001,dir.length());
+ o.quaternion.setFromUnitVectors(up,dir.normalize());return o;
+}
+function rod(p,m,a,b,r=.025,count=10){
+ return connect(cyl(p,m,0,0,0,r,1,'y',count),V(...a),V(...b));
+}
+function pipe(p,m,pts,r=.03,steps=0){
+ const curve=new T.CatmullRomCurve3(pts.map(a=>V(...a)));
+ return mesh(p,new T.TubeGeometry(curve,steps||pts.length*4,r,8,false),m,0,0,0);
+}
+function outline(p,m,points,z,d,bevel=0){
+ const sh=new T.Shape();sh.moveTo(...points[0]);points.slice(1).forEach(a=>sh.lineTo(...a));sh.closePath();
+ return extrude(p,m,sh,z,d,bevel);
+}
+function extrude(p,m,shape,z,d,bevel){
+ const g=new T.ExtrudeGeometry(shape,{depth:d,curveSegments:10,bevelEnabled:bevel>0,
+  bevelSegments:3,bevelSize:bevel,bevelThickness:bevel});
+ return mesh(p,g,m,0,0,z-d*.5);
+}
+function panel(p,m,x,y,z,w,h,d,r){
+ const a=w*.5,b=h*.5,s=new T.Shape();
+ s.moveTo(-a+r,-b);
+ s.lineTo(a-r,-b);s.quadraticCurveTo(a,-b,a,-b+r);
+ s.lineTo(a,b-r);s.quadraticCurveTo(a,b,a-r,b);
+ s.lineTo(-a+r,b);s.quadraticCurveTo(-a,b,-a,b-r);
+ s.lineTo(-a,-b+r);s.quadraticCurveTo(-a,-b,-a+r,-b);
+ s.closePath();
+ const bevel=Math.min(.012,d*.22);
+ const shape=extrude(p,m,s,z,d-2*bevel,bevel);
+ shape.position.x=x;shape.position.y=y;return shape;
+}
+function plus(p,m,x,y,z,a,t=.042){
+ box(p,m,x,y,z,a,a*.35,t,t*.27);
+ box(p,m,x,y,z+.002,a*.35,a,t,t*.27);
+}
+function star(p,m,x,y,z,r){
+ const path=[];
+ for(let i=0;i<10;i++){
+   const a=PI*.5+i*PI/5,k=r*(i%2 ? 0.56 : 1);
+   path.push([Math.cos(a)*k,Math.sin(a)*k]);
+ }
+ const o=outline(p,m,path,0,r*.18,r*.067);o.position.set(x,y,z);return o;
+}
+const lot=group(scene),van=group(scene),cab=group(van),bay=group(van),locker=group(van);
+const hood=group(van,-2.35,2.09,0),door=group(van,.75,0,1.33),hatch=group(van,4.09,3.41,0);
+const bed=group(van,1.8,0,0);
+
+
+// Underbody and four wheels. The lower shell is cut around the wheel arches.
+box(cab,ink,0,.66,0,7.98,.35,2.01,.12,2);
+const sill=new T.Shape();
+sill.moveTo(-4.13,1.42);sill.lineTo(-4.13,.64);sill.lineTo(-3.735,.64);
+sill.absarc(-2.97,.64,.765,PI,0,true);
+sill.lineTo(2.065,.64);sill.absarc(2.83,.64,.765,PI,0,true);
+sill.lineTo(4.03,.64);sill.lineTo(4.03,1.42);
+// Keep the sill below the locker so its bottom tray is fully visible.
+sill.lineTo(1.914,1.42);sill.lineTo(1.914,1.094);sill.lineTo(-.406,1.094);
+sill.lineTo(-.406,1.42);sill.closePath();
+for(const s of [-1,1])extrude(cab,white,sill,s*1.13,.198,.042);
+box(cab,white,-2.24,1.135,0,3.87,.635,2.275,.068);
+box(cab,pearl,.747,1.015,1.193,2.147,.313,.204,.047);
+for(const side of [-1,1]){
+ const z=side*1.26;
+ box(cab,slate,-.07,.62,z,4.14,.16,.15,.055);
+ box(cab,chrome,-.07,.68,z+side*.062,4.12,.06,.085,.02);
+ for(const x of [-2.97,2.83]){
+   const axle=group(cab,x,.68,side*1.23);if(side<0)axle.rotation.y=PI;
+   cyl(axle,rubber,0,0,0,.67,.37,'z',48);
+   hoop(axle,rubber,0,0,.145,.566,.11,'z',48);
+   hoop(axle,deep,0,0,.218,.458,.035,'z',48);
+   cyl(axle,steel,0,0,.21,.432,.08,'z',40);
+   hoop(axle,chrome,0,0,.252,.393,.037,'z',40);
+   cyl(axle,navy,0,0,.255,.334,.026,'z',36);
+   cyl(axle,pearl,0,0,.278,.264,.062,'z',36);
+   cyl(axle,slate,0,0,.32,.136,.05,'z',28);
+   cyl(axle,chrome,0,0,.35,.104,.024,'z',24);
+   for(let i=0;i<8;i++){
+     const a=TAU*i/8,c=Math.cos(a),s=Math.sin(a);
+     cyl(axle,slate,.194*c,.194*s,.32,.034,.032,'z',6);
+     box(axle,steel,.309*c,.309*s,.272,.11,.065,.045,.014).rotation.z=a;
+   }
+   // Thirty-six alternating tread blocks, bead, hub boss and valve stem.
+   hoop(axle,slate,0,0,.253,.555,.011,'z',44);
+   hoop(axle,steel,0,0,.354,.113,.013,'z',24);
+   cyl(axle,lagoon,0,0,.366,.067,.022,'z',24);
+   cyl(axle,ink,.294,.215,.29,.022,.069,'z',12);
+   for(let j=0;j<36;j++){
+     const tooth=group(axle);
+     tooth.rotation.z=j*PI/18;
+     box(tooth,deep,0,.67,0,.059,.016,.295).rotation.y=j%2 ? 0.24 : -.24;
+     box(tooth,rubber,.017,.653,.194,.057,.022,.077).rotation.x=-.321;
+   }
+   box(axle,slate,.791*side,-.204,-.039,.085,.464,.382,.041);
+   hoop(axle,slate,0,-.023,.064,.744,.063,'z',36,PI);
+   hoop(axle,pearl,0,-.023,.112,.777,.042,'z',36,PI);
+ }
+}
+box(cab,pearl,-4.13,.722,0,.42,.38,2.77,.145,3);
+box(cab,ink,-4.335,.728,0,.05,.196,1.39,.022);
+box(cab,slate,-4.3,.576,0,.14,.105,2.18,.04);
+box(cab,pearl,4.04,.67,0,.47,.26,2.8,.105,2);
+box(cab,slate,4.082,.81,0,.42,.082,2.62,.028);
+box(cab,ink,-4.158,1.16,0,.103,.499,1.67,.05,2);
+for(let i=0;i<4;i++)box(cab,steel,-4.219,1+i*.109,0,.039,.038,1.52,.018);
+cyl(cab,chrome,-4.245,1.197,0,.149,.069,'x',28);
+cyl(cab,lagoon,-4.282,1.197,0,.112,.04,'x',28);
+for(const s of [-1,1]){
+ box(cab,steel,-4.117,1.18,s*1.035,.245,.408,.526,.095,2);
+ box(cab,snow,-4.151,1.193,s*1.048,.205,.31,.45,.093,3);
+ box(cab,orange,-4.092,1.17,s*1.288,.22,.238,.077,.037);
+ box(cab,chrome,-4.294,.745,s*1.04,.092,.149,.316,.04);
+ box(cab,sunny,-4.343,.745,s*1.04,.028,.09,.227,.012);
+}
+// Bonnet pivots at the base of the windscreen, leaving the motor open on three sides.
+const hoodProfile=[[-1.715,-.614],[-1.715,-.303],[-1.602,-.193],[-.066,.035],[-.045,-.614]];
+for(const s of [-1,1])outline(hood,white,hoodProfile,1.215*s,.043,.057);
+outline(hood,white,[[-1.726,-.606],[-1.726,-.292],[-1.6,-.18],[-.051,.049],[-.051,-.003],[-1.592,-.243],[-1.67,-.325],[-1.67,-.606]],0,2.447,.042);
+for(const s of [-1,1]){
+ box(hood,red,-.89,-.422,s*1.284,1.78,.262,.035,.015);
+ box(hood,pearl,-.9,-.61,s*1.281,1.69,.045,.045,.017);
+}
+box(hood,red,-1.789,-.422,0,.046,.262,2.55,.022);
+box(hood,slate,-.87,-.181,0,1.482,.028,2.13,.013).rotation.z=.148;
+for(let i=-3;i<=3;i++)box(hood,ink,-.899,-.213,i*.285,1.235,.036,.068,.014).rotation.z=.148;
+// Cab with a raked windshield and framing
+box(cab,white,-1.402,1.741,0,1.89,.768,2.59,.073,2);
+outline(cab,white,[[-2.302,2.085],[-1.619,3.286],[-.514,3.286],[-.514,2.085]],0,2.455,.058);
+outline(cab,glass,[[-2.348,2.214],[-1.749,3.201],[-1.652,3.2],[-2.232,2.192]],0,2.24,.046);
+box(cab,white,-1.022,3.335,0,1.312,.307,2.61,.129,3);
+for(const s of [-1,1]){
+ const a=group(cab);a.scale.z=s;
+ box(a,slate,-1.413,1.806,1.296,1.798,.695,.032,.015);
+ box(a,white,-1.413,1.819,1.31,1.76,.673,.032,.015);
+ box(a,red,-1.407,1.668,1.328,1.87,.263,.027,.013);
+ outline(a,ink,[[-2.221,2.151],[-1.603,3.188],[-.644,3.188],[-.644,2.149]],1.302,.035,.028);
+ outline(a,glass,[[-2.135,2.213],[-1.564,3.122],[-.72,3.122],[-.72,2.212]],1.337,.034,.021);
+ outline(a,gleam,[[-2.067,2.233],[-1.545,3.086],[-1.331,3.086],[-1.851,2.233]],1.381,.006);
+ outline(a,gleam,[[-1.745,2.233],[-1.228,3.086],[-1.155,3.086],[-1.674,2.233]],1.381,.006);
+ box(a,ink,-.884,1.971,1.353,.377,.125,.077,.034);
+ box(a,chrome,-.885,1.991,1.401,.292,.047,.05,.02);
+ rod(a,ink,[-2.029,2.186,1.33],[-2.24,2.398,1.615],.047);
+ box(a,ink,-2.264,2.492,1.6,.213,.433,.29,.102,3);
+ box(a,pearl,-2.334,2.492,1.6,.104,.384,.268,.051,2);
+ box(a,gleam,-2.148,2.492,1.6,.022,.325,.212,.01);
+ rod(a,ink,[-2.411,2.198,.55],[-2.331,2.37,.297],.026);
+ rod(a,rubber,[-2.356,2.336,.083],[-2.288,2.444,.879],.028);
+ rod(a,navy,[-2.379,2.19,1.129],[-1.77,3.192,1.129],.029);
+ box(a,ink,-2.506,2.112,.664,.108,.049,.083,.024);
+ for(let i=0;i<5;i++)box(a,slate,-4.337,.728,.129+.111*i,.046,.169,.027,.009);
+}
+box(cab,gleam,-2.105,2.708,.477,.021,1.001,.228,.009).rotation.z=-.545;
+box(cab,gleam,-2.105,2.708,.728,.021,1.001,.074,.009).rotation.z=-.545;
+box(cab,navy,-1.828,3.15,0,.034,.099,2.214,.015).rotation.z=-.545;
+// Upper box, back wall, split side and roof
+box(cab,white,1.782,3.354,0,4.76,.47,2.749,.159,3);
+box(cab,pearl,1.66,3.549,0,4.494,.153,2.435,.076,2);
+box(cab,white,1.774,2.188,-1.206,4.58,2.186,.21,.06);
+box(cab,white,-.41,2.19,0,.22,2.19,2.66,.047);
+box(cab,white,2.97,2.222,1.203,2.15,2.095,.249,.051);
+box(cab,slate,1.867,2.138,1.214,.052,1.947,.176,.015);
+box(cab,white,1.793,1.132,1.19,4.541,.122,.253,.029);
+box(cab,pearl,3.963,2.177,-1.096,.165,2.16,.14,.054);
+box(cab,slate,1.82,.864,0,4.44,.089,2.34,.029);
+for(const s of [-1,1])box(cab,steel,1.82,.918,s*.55,4.42,.051,.178,.018);
+box(cab,steel,2.09,3.092,.17,3.899,.118,2.245,.036);
+box(cab,red,2.984,1.668,1.331,2.134,.262,.044,.018);
+box(cab,red,1.794,1.668,-1.313,4.447,.262,.04,.017);
+box(cab,red,-.419,1.668,1.335,.164,.262,.04,.019);
+panel(cab,ink,2.921,2.574,1.337,1.718,.822,.075,.149);
+panel(cab,glass,2.921,2.574,1.363,1.606,.726,.071,.122);
+for(let i=0;i<2;i++){
+ const x=2.167+i*.34,w=i ? 0.104 : .235;
+ outline(cab,gleam,[[x,2.239],[x+.396,2.909],[x+.396+w,2.909],[x+w,2.239]],1.402,.009);
+}
+for(let i=0;i<2;i++)box(cab,steel,2.948,1.992+.08*i,1.337,1.666,.04,.034,.013);
+for(const s of [-1,1]){
+ box(cab,ink,4.015,1.954,s*1.223,.204,2.31,.238,.065,2);
+ for(let i=0;i<3;i++)box(cab,[red,snow,orange][i],4.067,1.122+i*.294,s*1.247,.17,.246,.22,.062,2);
+ box(cab,red,4.041,2.943,s*1.246,.192,.309,.219,.068,2);
+}
+box(cab,ink,.75,3.119,1.332,2.29,.055,.054,.018);
+box(cab,slate,.75,1.129,1.325,2.29,.054,.048,.019);
+// Sliding panel & enamel emblem
+panel(door,slate,0,2.134,0,2.195,1.975,.137,.114);
+box(door,white,0,2.134,.031,2.167,1.94,.164,.066,3);
+box(door,red,0,1.668,.119,2.171,.261,.033,.014);
+panel(door,ink,0,2.595,.114,1.785,.733,.078,.152);
+panel(door,glass,0,2.595,.149,1.679,.638,.05,.113);
+for(let i=0;i<2;i++){
+ const x=-.798+i*.383,w=i ? 0.09 : .26;
+ outline(door,gleam,[[x,2.308],[x+.352,2.88],[x+w+.352,2.88],[x+w,2.308]],.18,.008);
+}
+cyl(door,pearl,0,1.759,.139,.509,.059,'z',64);
+cyl(door,white,0,1.759,.17,.472,.046,'z',64);
+hoop(door,red,0,1.759,.19,.461,.022,'z',64);
+plus(door,red,0,1.759,.223,.681,.068);
+panel(door,ink,-.874,1.91,.135,.151,.42,.082,.069);
+box(door,chrome,-.874,1.91,.2,.084,.315,.095,.039);
+for(let i=0;i<4;i++)box(door,steel,.78,1.426+i*.069,.119,.353,.036,.032,.012);
+// Thin glass edge highlights, rub strips, and amber side reflectors.
+box(door,gleam,.123,2.341,.182,1.159,.018,.012,.005);
+box(cab,gleam,3.081,2.282,1.407,1.075,.022,.011,.005);
+box(cab,gleam,-1.35,2.251,1.386,1.112,.016,.013,.005);
+for(const x of [-2.036,1.884,3.865]){
+ panel(cab,slate,x,.915,1.282,.184,.097,.058,.037);
+ panel(cab,orange,x,.915,1.319,.144,.071,.026,.027);
+ box(cab,sunny,x,.929,1.339,.089,.016,.014,.006);
+}
+const sideLamp=mat(0xff574c,.3,.1,0xff2307,.26);
+box(cab,pearl,-.919,3.34,1.327,.632,.207,.116,.046);
+for(const x of [-.919,2.876]){
+ panel(cab,pearl,x,3.34,1.382,.68,.236,.067,.087);
+ panel(cab,red,x,3.34,1.414,.572,.164,.065,.066);
+ for(const f of [-1,0,1])panel(cab,sideLamp,x+.164*f,3.34,1.452,.111,.079,.018,.034);
+}
+
+
+// Liftgate, handle and lining
+box(hatch,white,.028,-1.257,0,.157,2.526,2.254,.073,2);
+box(hatch,slate,-.057,-1.264,0,.046,2.421,2.095,.02);
+box(hatch,pearl,-.094,-1.278,0,.051,2.313,1.974,.023);
+box(hatch,ink,.115,-.813,0,.07,.956,1.91,.034);
+box(hatch,glass,.151,-.813,0,.051,.841,1.799,.024);
+box(hatch,red,.121,-1.742,0,.05,.262,2.25,.02);
+box(hatch,ink,.157,-1.991,0,.107,.132,.724,.043);
+for(const s of [-1,1])cyl(cab,steel,4.073,3.403,.801*s,.084,.356,'z');
+
+
+// Roof-mounted ventilation pod and grille, with a low-profile aerial.
+box(cab,steel,1.645,3.627,-.186,1.668,.101,1.395,.049);
+box(cab,white,1.645,3.71,-.186,1.619,.17,1.363,.084,3);
+cyl(cab,slate,1.374,3.793,-.192,.524,.042,'y',40);
+cyl(cab,ink,1.374,3.817,-.192,.461,.03,'y',40);
+for(let i=0;i<7;i++){
+ const spindle=group(cab,1.374,3.825,-.192);
+ spindle.rotation.y=i*TAU/7;
+ ball(spindle,steel,.27,0,0,.197,.026,.078,12).rotation.y=.384;
+}
+cyl(cab,chrome,1.374,3.837,-.192,.118,.079,'y',24);
+for(const r of [.208,.333,.454])hoop(cab,pearl,1.374,3.861,-.192,r,.016,'y',28);
+for(let i=0;i<3;i++){
+ const u=i*PI/3;
+ rod(cab,pearl,[1.374-.46*Math.cos(u),3.868,-.192-.46*Math.sin(u)],
+  [1.374+.46*Math.cos(u),3.868,-.192+.46*Math.sin(u)],.017);
+}
+for(let i=0;i<8;i++)box(cab,slate,2.137,3.795,-.654+i*.132,.326,.038,.058,.017);
+for(const s of [-1,1]){
+ box(cab,pearl,1.45,3.62,s*.99,2.88,.071,.082,.033);
+ for(const x of [.066,2.834])cyl(cab,steel,x,3.663,s*.988,.034,.021,'y',6);
+}
+cyl(cab,slate,-.144,3.634,-.68,.096,.119);
+rod(cab,ink,[-.144,3.676,-.68],[.033,4.176,-.68],.023);
+ball(cab,slate,.033,4.176,-.68,.039);
+
+// Sliders, hinge pins, door seams and compressed rubber seals.
+for(const z of [-.953,.953]){
+ cyl(cab,steel,-2.381,2.114,z,.051,.258,'z');
+ cyl(hood,slate,-.063,-.015,z,.068,.133,'z');
+ box(hood,chrome,-.12,-.04,z,.188,.039,.104,.016).rotation.z=.14;
+}
+for(const i of [-1,1]){
+ const z=1.286*i;
+ box(cab,slate,-.504,1.427,z,.036,1.423,.038,.011);
+ box(cab,slate,-2.29,1.505,z,.032,1.241,.032,.012);
+ box(cab,slate,-1.393,.814,z,1.808,.034,.037,.01);
+ for(const y of [1.025,1.931]){
+   box(cab,pearl,-2.243,y,z+i*.038,.107,.139,.054,.021);
+   cyl(cab,steel,-2.279,y,z+i*.076,.023,.139);
+ }
+}
+for(const y of [1.154,3.102]){
+ box(cab,ink,2.925,y,1.355,2.091,.075,.062,.018);
+ box(cab,chrome,2.925,y,1.393,2.007,.032,.032,.012);
+ box(door,slate,.886,y,-.095,.277,.089,.14,.029);
+ cyl(door,steel,.944,y,-.166,.047,.06,'z',14);
+}
+for(const x of [-.262,1.763]){
+ box(locker,ink,x,2.165,1.292,.045,1.795,.067,.019);
+ for(const y of [1.325,1.864,2.988])cyl(locker,chrome,x,y,1.33,.018,.025,'z',8);
+}
+// Motor, cooling system, battery, and ten lines, each joining two fittings.
+box(bay,ink,-3.238,1.459,0,1.645,.082,2.31,.039);
+box(bay,slate,-3.214,1.591,0,1.121,.255,1.226,.066);
+box(bay,steel,-3.228,1.741,0,.962,.158,1.178,.065);
+box(bay,lagoon,-3.227,1.828,0,.571,.096,1.042,.042);
+for(let i=0;i<6;i++){
+ const z=-.43+i*.171;
+ box(bay,chrome,-3.247,1.878,z,.418,.023,.059,.01);
+ pipe(bay,steel,[[-2.966,1.809,z],[-2.847,1.85,z],[-2.695,1.76,z],[-2.657,1.546,z]],.054);
+}
+box(bay,ink,-3.923,1.614,0,.154,.239,1.968,.028);
+for(let i=0;i<16;i++)box(bay,steel,-3.931,1.745,-.905+i*.12,.128,.038,.039,.012);
+box(bay,deep,-2.775,1.677,.854,.539,.346,.473,.036);
+box(bay,blue,-2.775,1.852,.854,.548,.068,.48,.024);
+for(const s of [-1,1])cyl(bay,s>0?red:chrome,-2.786+.17*s,1.907,.853,.062,.076);
+box(bay,pearl,-2.782,1.691,-.875,.531,.376,.412,.092,2);
+cyl(bay,blue,-2.726,1.914,-.88,.123,.1);
+cyl(bay,orange,-3.513,1.77,.779,.123,.079);
+cyl(bay,steel,-3.513,1.611,.779,.141,.244);
+for(let i=0;i<3;i++){
+ const x=-3.78+.34*i,r=[.112,.147,.105][i];
+ cyl(bay,ink,x,1.613,1.046,r,.171,'z',24);
+ hoop(bay,steel,x,1.613,1.133,r*.83,.021,'z',24);
+ cyl(bay,chrome,x,1.613,1.142,.045,.05,'z',6);
+}
+const motorLines=[
+ [rubber,.057,[[-3.912,1.69,.462],[-3.717,1.767,.47],[-3.572,1.794,.318],[-3.484,1.787,.289]]],
+ [red,.033,[[-2.616,1.923,.851],[-2.603,1.943,.523],[-2.597,1.788,.254],[-2.38,1.694,.252]]],
+ [sunny,.031,[[-2.956,1.922,.846],[-3.152,1.852,.951],[-3.459,1.828,.92],[-3.51,1.787,.78]]],
+ [lagoon,.046,[[-2.978,1.786,-.85],[-3.237,1.861,-.803],[-3.669,1.766,-.974],[-3.937,1.654,-.857]]],
+ [rubber,.052,[[-3.49,1.717,-.407],[-3.58,1.771,-.58],[-3.75,1.752,-.631],[-3.918,1.697,-.642]]],
+ [orange,.035,[[-2.782,1.652,1.087],[-2.827,1.599,1.143],[-2.95,1.547,1.169],[-3.091,1.591,1.101]]],
+ [lagoon,.042,[[-3.931,1.709,.903],[-3.876,1.79,.822],[-3.806,1.798,.635],[-3.628,1.782,.522],[-3.534,1.743,.445]]],
+ [sunny,.029,[[-3.348,1.844,-.427],[-3.326,1.906,-.535],[-3.198,1.923,-.687],[-2.925,1.873,-.721]]],
+ [red,.027,[[-3.799,1.661,-.217],[-3.69,1.82,-.253],[-3.635,1.841,-.12],[-3.63,1.843,.078],[-3.484,1.806,.108]]],
+ [rubber,.057,[[-2.389,1.818,-.257],[-2.56,1.962,-.37],[-2.643,1.958,-.53],[-2.868,1.811,-.745]]]
+];
+for(const [m,r,path] of motorLines){
+ pipe(bay,m,path,r);
+ for(const [i,j] of [[0,1],[path.length-1,path.length-2]]){
+   const a=V(...path[i]),b=V(...path[j]).sub(a).setLength(.067).add(a);
+   connect(cyl(bay,chrome,0,0,0,r*1.29,1,'y',8),a,b);
+ }
+}
+// Feed-through sockets on the firewall and a return rail for the intake runners.
+box(bay,slate,-2.397,1.714,0,.106,.426,1.921,.039);
+for(const [y,z] of [[1.694,.252],[1.818,-.257]]){
+ cyl(bay,chrome,-2.433,y,z,.082,.081,'x',8);
+ cyl(bay,ink,-2.478,y,z,.055,.027,'x',12);
+}
+cyl(bay,steel,-2.646,1.544,0,.072,1.129,'z',16);
+for(let i=0;i<6;i++){
+ const z=-.43+i*.171;
+ cyl(bay,slate,-2.655,1.61,z,.063,.052,'y',10);
+}
+for(const [x,y,z] of [[-3.911,1.695,.462],[-3.933,1.668,-.857],[-3.919,1.7,-.642],[-3.93,1.709,.903]]){
+ cyl(bay,chrome,x,y,z,.071,.146,'x',8);
+}
+
+// Belt loop touches all three pulley rims. Ribbed intake, fuse box, oil dipstick and clamps.
+pipe(bay,rubber,[[-3.783,1.732,1.115],[-3.442,1.767,1.115],[-3.095,1.725,1.115],
+ [-2.991,1.61,1.115],[-3.089,1.506,1.115],[-3.443,1.461,1.115],[-3.776,1.493,1.115],
+ [-3.896,1.604,1.115],[-3.783,1.732,1.115]],.017,48);
+for(let i=0;i<8;i++){
+ const a=i*PI/4;
+ cyl(bay,ink,-3.44+Math.cos(a)*.086,1.61+Math.sin(a)*.086,1.139,.014,.02,'z',8);
+}
+for(const [x,z] of [[-3.584,-.443],[-3.566,.419],[-2.88,.488],[-2.871,-.484]]){
+ cyl(bay,slate,x,1.835,z,.039,.039,'y',6);
+ cyl(bay,chrome,x,1.859,z,.022,.015,'y',6);
+}
+for(const x of [-2.917,-2.781,-2.645])box(bay,pearl,x,1.753,1.093,.079,.055,.021,.009);
+box(bay,chrome,-2.763,1.691,1.101,.529,.042,.016);
+box(bay,ink,-3.772,1.663,-.801,.23,.243,.324,.034);
+for(let i=0;i<4;i++)box(bay,[orange,red,blue,sunny][i],-3.769,1.793,-.92+i*.08,.133,.05,.049,.013);
+cyl(bay,navy,-3.875,1.6,.251,.094,.163);
+cyl(bay,chrome,-3.875,1.702,.251,.1,.038);
+for(let i=0;i<12;i++){
+ const a=i*TAU/12;
+ box(bay,orange,-3.511+.118*Math.sin(a),1.765,.779+.117*Math.cos(a),.021,.052,.029,.006).rotation.y=a;
+}
+rod(bay,chrome,[-3.707,1.603,.787],[-3.736,1.753,.817],.018);
+hoop(bay,sunny,-3.739,1.785,.816,.046,.018,'z',16);
+const intake=new T.CatmullRomCurve3(motorLines[9][2].map(a=>V(...a)));
+for(let i=0;i<9;i++){
+ const u=.143+.082*i,p=intake.getPointAt(u);
+ const ring=hoop(bay,i%8===0?steel:slate,p.x,p.y,p.z,.056,.012,'z',12);
+ ring.quaternion.setFromUnitVectors(V(0,0,1),intake.getTangentAt(u));
+}
+// Flush fascia and air inlets on the underside of the hood.
+for(const z of [-.76,.76]){
+ rod(hood,steel,[-1.557,-.321,z],[-.292,-.121,-z],.025);
+ cyl(hood,chrome,-1.507,-.339,z,.046,.06,'y',6);
+}
+box(hood,ink,-1.54,-.339,0,.08,.118,.3,.026);
+rod(hood,chrome,[-1.566,-.403,-.09],[-1.566,-.403,.09],.025);
+
+// Equipment locker, split into three shelves
+box(locker,navy,.75,2.135,.772,2.174,1.954,.099,.038);
+for(const x of [-.3,1.8])box(locker,steel,x,2.13,1.037,.087,1.968,.502,.027);
+for(const y of [1.232,1.811,2.174,3.058]){
+ const w=y===2.174?1.255:2.125,x=y===2.174 ? 0.337 : .75;
+ box(locker,pearl,x,y,1.028,w,.073,.511,.02);
+ box(locker,lagoon,x,y,1.285,w,.061,.043,.015);
+}
+box(locker,pearl,1.001,2.435,1.029,.063,1.211,.449,.016);
+const screenGlow=mat(0x66ffce,.34,0,0x2dffac,1.04);
+box(locker,pearl,.35,2.603,1.034,1.066,.73,.338,.076,2);
+panel(locker,ink,.301,2.628,1.207,.885,.554,.071,.072);
+box(locker,deep,.234,2.631,1.25,.683,.44,.032,.015);
+const trace=group(locker,.234,2.623,1.276);
+const pulsePoints=[[-.298,0],[-.206,0],[-.162,.041],[-.122,0],[-.089,0],[-.05,-.081],[.003,.167],[.054,-.111],[.089,0],[.129,0],[.182,.04],[.23,0],[.298,0]];
+for(let i=1;i<pulsePoints.length;i++)rod(trace,screenGlow,[...pulsePoints[i-1],0],[...pulsePoints[i],0],.015,8);
+const cursorLight=mat(0xf3ffef,.27,0,0x96ffd9,1.23);
+const pulseBead=ball(trace,cursorLight,0,0,.018,.026,.026,.012,12);
+pulseBead.castShadow=false;
+for(let i=0;i<3;i++)cyl(locker,[mint,sunny,red][i],.662,2.487+i*.142,1.248,.047,.055,'z');
+pipe(locker,deep,[[.843,2.44,1.142],[.902,2.29,1.2],[.894,1.957,1.233],[.737,1.9,1.233],[.657,2.008,1.187]],.021);
+box(locker,steel,.656,2.019,.975,.261,.208,.396,.033);
+for(let i=0;i<4;i++){
+ const x=-.139+i*.173;
+ cyl(locker,white,x,1.964,1.108,.074,.226);
+ cyl(locker,[red,lagoon,sunny,blue][i],x,2.103,1.108,.06,.062);
+ cyl(locker,[red,lagoon,sunny,blue][i],x,1.962,1.108,.075,.064);
+}
+// Hanging stethoscope
+for(const s of [-1,1]){
+ const x=1.361+s*.158;
+ cyl(locker,sunny,x,2.853,.98,.035,.304,'z');
+ pipe(locker,chrome,[[x-s*.056,2.861,1.137],[x,2.912,1.134],[x+s*.066,2.845,1.134],[x+s*.04,2.65,1.134],[1.361,2.511,1.134]],.025);
+ ball(locker,ink,x-s*.056,2.861,1.137,.046,.056,.046);
+}
+const scope=group(locker,1.361,2.537,1.134),tube=group(scope,-1.361,-2.537,-1.134);
+pipe(tube,mint,[[1.361,2.555,1.133],[1.356,2.374,1.147],[1.19,2.136,1.15],[1.237,1.963,1.148],[1.528,1.979,1.163],[1.573,2.246,1.17]],.035);
+cyl(tube,chrome,1.574,2.251,1.154,.125,.08,'z',28);
+cyl(tube,lagoon,1.574,2.251,1.201,.088,.038,'z',24);
+box(locker,orange,.204,1.518,1.036,.807,.43,.41,.068,2);
+box(locker,cherry,.204,1.54,1.245,.8,.052,.017);
+plus(locker,white,.204,1.528,1.27,.262,.026);
+for(let i=0;i<3;i++){
+ const x=.84+i*.323;
+ cyl(locker,pearl,x,1.473,1.084,.147,.327,'z',24);
+ hoop(locker,gleam,x,1.475,1.25,.093,.019,'z',20);
+ cyl(locker,steel,x,1.475,1.25,.042,.02,'z',16);
+}
+box(locker,chrome,1.182,1.332,1.24,1.034,.076,.074,.019);
+// Shelf hardware: retaining clips, three folded towels, two regulator knobs,
+// four wired probe connections, and individual gauze roll cores.
+for(let i=0;i<3;i++){
+ const x=.842+i*.322;
+ hoop(locker,white,x,1.475,1.257,.063,.013,'z',18);
+ const c=[blue,mint,white][i];
+ box(locker,c,1.173,1.644+i*.051,1.064,.941-i*.05,.054,.38,.026,2);
+ box(locker,pearl,.904,1.645+i*.051,1.253,.065,.049,.023,.009);
+}
+for(const x of [-.084,.486]){
+ box(locker,navy,x,1.535,1.261,.072,.148,.045,.014);
+ box(locker,chrome,x,1.536,1.292,.061,.057,.017,.006);
+}
+box(locker,ink,.188,1.734,1.089,.246,.072,.081,.028);
+box(locker,orange,.188,1.75,1.149,.171,.028,.025,.01);
+box(locker,chrome,.126,1.897,1.21,.706,.039,.055,.016);
+for(const x of [.603,.713]){
+ cyl(locker,ink,x,2.042,1.183,.042,.08,'z',16);
+ cyl(locker,x<.65?red:mint,x,2.042,1.228,.034,.022,'z',12);
+}
+for(let i=0;i<4;i++){
+ const x=.009+i*.105;
+ cyl(locker,steel,x,2.304,1.206,.029,.046,'z',14);
+ cyl(locker,[blue,red,orange,mint][i],x,2.303,1.235,.022,.029,'z',12);
+ pipe(locker,[blue,red,orange,mint][i],[[x,2.296,1.236],[x-.026,2.252,1.214],[x-.037,2.238,1.12],[x-.037,2.222,.914],[x-.037,2.343,.814]],.011,13);
+ cyl(locker,steel,x-.037,2.343,.827,.021,.036,'z',10);
+}
+cyl(locker,ink,.843,2.444,1.158,.034,.087,'x',16);
+cyl(locker,chrome,.659,2.011,1.186,.034,.04,'z',12);
+for(const z of [.944,1.099])box(locker,pearl,.331,2.226,z,.78,.037,.076,.014);
+for(const x of [1.203,1.519]){
+ cyl(locker,orange,x,2.868,1.154,.05,.055,'z');
+ cyl(locker,snow,x,2.866,1.184,.02,.014,'z');
+}
+box(locker,slate,1.361,2.535,1.013,.079,.065,.252,.026);
+hoop(tube,chrome,1.571,2.254,1.214,.091,.011,'z',20);
+cyl(tube,gleam,1.574,2.251,1.23,.067,.024,'z',24);
+const shelfLamp=mat(0xffedb2,.47,0,0xffe5a2,.457);
+box(locker,shelfLamp,.749,3.005,1.139,1.915,.036,.119,.015);
+for(const x of [-.186,1.677]){
+ for(const y of [1.23,1.81,3.054])cyl(locker,chrome,x,y,1.315,.019,.025,'z',8);
+}
+const step=group(van,.746,.607,1.121);
+box(step,steel,0,0,0,1.862,.123,.447,.035);
+box(step,ink,0,.068,0,1.728,.035,.359,.014);
+box(step,sunny,0,0,.218,1.721,.081,.036,.013);
+
+
+// Empty cot slides 2.28 units on its two rails. The outboard pair of scissor frames unfolds.
+box(bed,slate,0,1.296,0,3.848,.159,1.264,.078,2);
+box(bed,orange,0,1.471,0,3.812,.241,1.239,.112,3);
+box(bed,sunny,0,1.558,0,3.695,.127,1.184,.061,2);
+box(bed,snow,1.36,1.69,0,.755,.23,1.013,.114,3).rotation.z=.089;
+for(const x of [-1.073,.674])box(bed,lagoon,x,1.621,0,.179,.04,1.161,.019);
+for(const s of [-1,1]){
+ const z=.632*s;
+ box(bed,chrome,0,1.278,z,3.824,.087,.083,.039);
+ for(const x of [-1.073,.674]){
+   box(bed,lagoon,x,1.464,.616*s,.176,.328,.058,.025);
+   box(bed,steel,x,1.387,.661*s,.201,.132,.055,.019);
+ }
+ for(const x of [-1.598,.161]){
+   pipe(bed,chrome,[[x,1.303,z],[x,1.681,z],[x+.131,1.808,z],[x+.971,1.808,z],[x+1.093,1.681,z],[x+1.093,1.303,z]],.041);
+   for(const dx of [0,1.093])cyl(bed,navy,x+dx,1.287,z,.083,.107,'z');
+ }
+ rod(bed,steel,[1.763,1.28,s*.542],[2.082,1.301,s*.542],.049);
+}
+cyl(bed,ink,2.087,1.303,0,.068,1.186,'z',24);
+const bogie=group(bed,0,0,0),scissors=[],brakes=[];
+for(const s of [-1,1]){
+ const z=.51*s;
+ box(bogie,steel,1.105,.327,z,1.307,.081,.079,.038);
+ for(const x of [.532,1.678]){
+   const wheel=group(bogie,x,0,z);wheel.rotation.y=x<1?-.13:.16;
+   cyl(wheel,chrome,0,.316,0,.073,.089);
+   cyl(wheel,rubber,.035,.161,0,.161,.103,'z',24);
+   for(const f of [-1,1]){
+     cyl(wheel,pearl,.035,.161,.056*f,.096,.025,'z');
+     box(wheel,steel,.013,.234,.079*f,.068,.194,.032,.015).rotation.z=.26;
+     cyl(wheel,lagoon,.035,.161,.1*f,.036,.029,'z',12);
+   }
+   cyl(wheel,slate,-.019,.273,.096*s,.038,.076,'z',12);
+   const pedal=group(wheel,-.019,.273,.126*s);
+   rod(pedal,red,[0,0,0],[-.104,-.048,0],.023);
+   box(pedal,red,-.138,-.056,0,.119,.043,.117,.016).rotation.z=.19;
+   for(let i=0;i<3;i++)box(pedal,cherry,-.169+.029*i,-.04+i*.006,0,.014,.013,.098,.004);
+   cyl(pedal,chrome,0,0,.018*s,.019,.025,'z',6);
+   brakes.push(pedal);
+ }
+ const pivot=group(bed,1.105,.749,z);
+ cyl(pivot,slate,0,0,0,.069,.17,'z');
+ cyl(pivot,orange,0,0,.086*s,.055,.032,'z');
+ cyl(pivot,steel,0,0,.113*s,.027,.029,'z',6);
+ for(const k of [-1,1]){
+   const beam=cyl(bed,chrome,0,0,0,.036,1);
+   const sleeve=cyl(bed,k>0?blue:lagoon,0,0,0,.047,1);
+   scissors.push({beam,pivot,sleeve,k,z:z+.044*k});
+ }
+}
+// Inboard guide wheels remain on the two rails. Safety catches and folding leg stops.
+for(const s of [-1,1]){
+ const z=.555*s;
+ for(const x of [-1.662,-.446]){
+   cyl(bed,rubber,x,1.066,z,.12,.092,'z',20);
+   cyl(bed,chrome,x,1.066,z+s*.052,.081,.03,'z',16);
+   box(bed,steel,x,1.174,z+s*.078,.088,.234,.037,.016);
+   cyl(bed,navy,x,1.066,z+s*.093,.036,.045,'z',8);
+ }
+ for(const x of [.532,1.678]){
+   cyl(bed,slate,x,1.222,z,.083,.144,'z',16);
+   cyl(bed,chrome,x,1.222,z+s*.083,.05,.039,'z',6);
+   cyl(bogie,slate,x,.328,z,.058,.117,'z',14);
+   cyl(bogie,chrome,x,.327,z+s*.079,.029,.054,'z',6);
+ }
+ for(const x of [-1.073,.674]){
+   box(bed,navy,x,1.395,s*.702,.146,.07,.028,.009);
+   box(bed,sunny,x,1.401,s*.72,.088,.038,.022,.007);
+ }
+ for(const x of [-1.052,.712]){
+   rod(bed,steel,[x,1.334,s*.633],[x,1.791,s*.633],.026);
+   cyl(bed,lagoon,x,1.797,s*.634,.056,.465,'x',16);
+ }
+ rod(bed,orange,[1.716,1.225,s*.551],[1.962,1.197,s*.555],.033);
+ box(bed,red,1.976,1.202,.553*s,.117,.064,.086,.028);
+ cyl(bed,slate,2.087,1.303,.582*s,.08,.039,'z',20);
+}
+for(const x of [.534,1.678])cyl(bogie,slate,x,.337,0,.036,1.037,'z',14);
+for(let i=0;i<7;i++)box(step,slate,-.728+i*.244,.089,0,.066,.016,.295,.007);
+for(const x of [.172,1.317]){
+ box(cab,slate,x,.556,1.163,.093,.073,.444,.031);
+ box(step,slate,x-.746,-.062,-.231,.069,.061,.565,.021);
+}
+const gasSprings=[];
+for(const s of [-1,1]){
+ gasSprings.push({a:V(3.932,2.683,s*1.088),b:V(-.082,-1.517,s*1.054),
+   sleeve:cyl(van,ink,0,0,0,.043,1),stage:cyl(van,slate,0,0,0,.032,1),
+   stem:cyl(van,chrome,0,0,0,.021,1)});
+}
+// The hatch also reveals the rear work bay when viewed by dragging around the back.
+box(cab,pearl,1.705,2.369,-1.041,3.821,1.381,.166,.052);
+for(let i=0;i<5;i++){
+ const x=.212+i*.712;
+ box(cab,lagoon,x,2.586,-.911,.668,.665,.118,.049);
+ box(cab,pearl,x,2.609,-.855,.581,.543,.051,.021);
+ box(cab,steel,x,2.423,-.802,.269,.042,.057,.018);
+}
+box(cab,blue,1.651,1.926,-.899,3.715,.12,.093,.04);
+for(const x of [2.806,3.36]){
+ cyl(cab,pearl,x,1.454,-.893,.149,.946,'y',24);
+ ball(cab,pearl,x,1.917,-.893,.149,.149,.149);
+ cyl(cab,lagoon,x,1.787,-.893,.156,.199);
+ cyl(cab,ink,x,1.417,-.893,.158,.074);
+ cyl(cab,chrome,x,2.086,-.893,.052,.144);
+ cyl(cab,sunny,x,2.165,-.893,.104,.043);
+ cyl(cab,slate,x+.087,2.092,-.868,.079,.069,'x',24);
+ cyl(cab,white,x+.127,2.092,-.868,.062,.018,'x',24);
+ rod(cab,red,[x+.142,2.092,-.868],[x+.142,2.129,-.851],.009);
+ pipe(cab,blue,[[x,2.108,-.865],[x-.147,2.119,-.765],[x-.208,1.579,-.719],[x-.171,1.282,-.731],[x,1.253,-.806]],.02);
+ cyl(cab,chrome,x,1.25,-.763,.033,.119,'z',12);
+}
+for(const x of [.482,1.796,3.11]){
+ box(cab,pearl,x,3.017,.124,.701,.089,.427,.041);
+ box(cab,shelfLamp,x,2.966,.124,.591,.046,.322,.022);
+}
+for(const z of [-.877,.877]){
+ box(hatch,chrome,-.137,-1.996,z,.038,.439,.108,.018);
+ rod(hatch,slate,[-.212,-2.116,z],[-.212,-1.822,z],.034);
+ for(const y of [-2.116,-1.822])rod(hatch,slate,[-.212,y,z],[-.125,y,z],.031);
+ box(hatch,sunny,-.104,-2.437,z,.047,.109,.241,.02);
+}
+box(hatch,ink,-.135,-.732,0,.042,.848,1.743,.019);
+box(hatch,glass,-.157,-.732,0,.035,.716,1.63,.017);
+box(hatch,slate,-.139,-1.47,0,.048,.149,1.467,.022);
+box(hatch,shelfLamp,-.165,-1.47,0,.032,.086,1.308,.015);
+
+// Red translucent lightbar with individual lamps and bright inner housings
+const redLens=new T.MeshPhysicalMaterial({color:0xff0c26,roughness:.19,metalness:.09,
+  clearcoat:.48,transparent:true,opacity:.58,depthWrite:false});
+const beaconCore=mat(0xff1631,.3,.12,0xff0920,.14);
+const beaconBright=mat(0xff6954,.32,.1,0xff4c23,.06);
+box(cab,slate,-.918,3.556,0,.94,.167,2.353,.08,2);
+box(cab,chrome,-.918,3.633,0,.929,.076,2.373,.037,2);
+box(cab,beaconCore,-.918,3.779,0,.772,.271,2.233,.133,3);
+for(let i=0;i<8;i++)box(cab,beaconBright,-1.289,3.776,-.956+i*.273,.068,.171,.207,.033);
+for(const s of [-1,1]){
+ box(cab,beaconBright,-.918,3.78,s*1.113,.529,.165,.056,.027);
+ box(cab,slate,3.611,3.58,s*.951,.524,.116,.561,.055);
+ box(cab,beaconCore,3.611,3.703,s*.951,.472,.22,.531,.106,2);
+ box(cab,redLens,3.611,3.722,s*.951,.52,.264,.579,.128,3).castShadow=false;
+}
+box(cab,redLens,-.918,3.82,0,.943,.386,2.413,.185,4).castShadow=false;
+// Red domes diffuse the light of the inner lamp row.
+const warningLight=new T.PointLight(0xff2435,0,2.31,2);
+add(scene,warningLight,-.838,4.121,1.209);
+const lightRays=group(van,-.918,3.849,1.265);
+const flashAccent=mat(0xffd571,.26,0,0xffab2b,.861);
+for(let i=0;i<5;i++){
+ const angle=i*.619+.333;
+ box(lightRays,flashAccent,.723*Math.cos(angle),.537*Math.sin(angle),0,.176,.052,.048,.023,2).rotation.z=angle;
+}
+for(const z of [-1,1]){
+ box(cab,cherry,-.92,3.655,1.19*z,.689,.052,.047,.019);
+ for(let i=-2;i<=2;i++)box(cab,red,-.919+i*.121,3.796,1.146*z,.021,.144,.019,.008);
+ box(cab,beaconBright,3.609,3.684,1.214*z,.287,.134,.023,.011);
+}
+
+// Three star recesses on the cab door, three inspection lamps along the roof.
+const indicators=[],awards=[];
+const waitingTint=new T.Color(0xffab0b),doneTint=new T.Color(0x27f6aa),doneEmission=new T.Color(0x00fe9b);
+const gold=mat(0xffc018,.27,.18,0xffae00,.26);
+for(let i=0;i<3;i++){
+ const x=-1.87+i*.464;
+ cyl(cab,pearl,x,1.186,1.291,.208,.042,'z',32);
+ star(cab,steel,x,1.186,1.322,.172);
+ const prize=group(van,x,1.186,1.363);
+ star(prize,gold,0,0,0,.181);prize.visible=false;
+ awards.push({prize,home:prize.position.clone()});
+ const u=.218+i*.529;
+ cyl(cab,slate,u,3.352,1.381,.149,.067,'z',32);
+ const lens=new T.MeshStandardMaterial({color:0x648ab1,roughness:.25,metalness:.17});
+ ball(cab,lens,u,3.352,1.423,.111,.111,.043);
+ indicators.push(lens);
+}
+
+
+// A quiet parking bay at a tree-lined clinic.
+const asphalt=mat(0x7696ac,.94),pavement=mat(0xd2dce1,.86),paint=mat(0xfff7db,.81);
+const grass=mat(0x88cf77,.82),foliage=[0x339f80,0x63bf67,0xa6d653,0x2aaf92].map(c=>mat(c,.83));
+// Fine-grained, slightly lighter aggregate within the painted parking bay.
+const paving=box(scene,asphalt,0,-.162,0,120,.319,120);
+paving.castShadow=false;
+asphalt.onBeforeCompile=program=>{
+ program.vertexShader='varying vec2 road;\n'+program.vertexShader.replace('#include <begin_vertex>',
+   '#include <begin_vertex>\nroad=(modelMatrix*vec4(position,1.)).xz;');
+ program.fragmentShader='varying vec2 road;\n'+program.fragmentShader.replace('#include <color_fragment>',`
+   #include <color_fragment>
+   vec3 grit=fract(floor(road.xyx*53.)*vec3(.1091,.11369,.13787));
+   grit+=dot(grit,grit.yzx+19.19);
+   float roadGrain=fract((grit.x+grit.y)*grit.z)-.5;
+   float paintZone=1.-smoothstep(2.63,2.70,abs(road.y-.287));
+   paintZone*=1.-smoothstep(6.22,6.33,abs(road.x-.77));
+   diffuseColor.rgb*=.89+.167*paintZone+.046*roadGrain;
+ `);
+};
+for(const z of [-2.379,2.953]){
+ box(lot,paint,.77,.002,z,12.618,.008,.122);
+ for(const x of [-5.48,7.019])box(lot,paint,x,.003,z+(z<0 ? 0.44 : -.44),.119,.009,.912);
+}
+for(let i=-6;i<=6;i++)box(lot,paint,i*2.418,.002,5.252,1.361,.009,.113);
+box(lot,grass,0,.014,-17.875,95,.26,26.389);
+for(let i=-14;i<15;i++){
+ box(lot,pavement,i*1.857,.068,-4.261,1.839,.196,1.323,.052);
+ box(lot,i%3===0?sunny:white,i*1.857,.135,-3.665,1.836,.29,.273,.048);
+}
+function cone(x,z){
+ const a=group(lot,x,0,z);
+ box(a,cherry,0,.058,0,.556,.111,.557,.044);
+ box(a,orange,0,.107,0,.519,.104,.516,.043);
+ cyl(a,orange,0,.449,0,.223,.705,'y',24,.23);
+ cyl(a,white,0,.37,0,.18,.114,'y',24,.84);
+ cyl(a,white,0,.602,0,.121,.098,'y',24,.81);
+ cyl(a,cherry,0,.807,0,.039,.01);
+}
+for(const [x,z] of [[-5.422,-2.956],[5.44,-2.795],[7.282,-2.798],[-8,2.8]])cone(x,z);
+function tree(x,z,h,i){
+ const a=group(lot,x,0,z);a.scale.setScalar(h);
+ cyl(a,0xb07450,0,.245,0,.056,.45,'y',12,.78);
+ for(const s of [-1,1])rod(a,0xb57a53,[0,.287,0],[s*.139,.503,0],.028);
+ if(i%3===0){
+   for(let k=0;k<3;k++)cyl(a,foliage[(i+k)%2],0,.457+k*.171,0,.294-k*.043,.44,'y',12,.132);
+ }else{
+   ball(a,foliage[i%4],0,.675,0,.263,.374,.248);
+   ball(a,foliage[(i+1)%3],-.145,.602,.032,.183,.218,.18);
+   ball(a,foliage[(i+2)%3],.135,.588,.07,.194,.232,.199);
+ }
+}
+for(let i=0;i<17;i++){
+ const x=-25+i*3.142;
+ tree(x,-7.63-rand()*2.75,2.357+rand()*1.819,i);
+}
+for(let i=-18;i<=18;i++){
+ const h=.827+rand()*.41;
+ box(lot,foliage[(i+21)%3],i*1.202,h*.5,-5.68,1.44,h,1.54,.357,2);
+}
+for(let i=-11;i<=11;i++){
+ box(lot,white,i*2,.82,-6.32,.17,1.612,.174,.036);
+ box(lot,white,i*2,1.483,-6.32,2.199,.164,.159,.035);
+}
+for(let i=0;i<15;i++){
+ const x=-34+4.965*i,h=2.056+rand()*2.614,z=-18-rand()*8;
+ box(lot,[0xbbdce9,0xb1dbe3,0xfff1cc,0xd5dcf6][i%4],x,h/2,z,4.894,h,4.3,.184);
+ for(let f=2;f<h-.48;f+=1.26)box(lot,0x86bfd6,x,f,z+2.163,4.07,.625,.061);
+}
+// Side islands keep the car park enclosed when orbiting toward either end.
+for(const s of [-1,1]){
+ const x=s<0?-10.295:11.578;
+ box(lot,pavement,x,.097,-.441,2.672,.254,7.295,.123,2);
+ box(lot,grass,x,.214,-.441,2.311,.147,6.906,.072,2);
+ for(const z of [-2.115,1.217])tree(x,z,3.375,z<0?1:3);
+ for(let j=0;j<6;j++){
+   const z=-3.299+j*1.128;
+   ball(lot,foliage[(j+1)%3],x-.695*s,.454,z,.471,.449,.667,12);
+ }
+}
+// Small flower beds along the curb: eight trios of sun-yellow, cream and coral blooms.
+for(let j=0;j<8;j++){
+ const x=-12.76+j*3.592;
+ box(lot,0xc78862,x,.284,-4.613,1.125,.283,.511,.066);
+ box(lot,foliage[0],x,.438,-4.615,1.132,.136,.517,.068);
+ for(let k=0;k<3;k++){
+   const u=x+(k-1)*.321,y=.601+(k%2)*.157;
+   rod(lot,foliage[0],[u,.461,-4.589],[u,y,-4.581],.022,7);
+   for(let m=0;m<5;m++){
+     const a=m*TAU/5;
+     ball(lot,[sunny,snow,0xff8451][(k+j)%3],u+.073*Math.sin(a),y+.073*Math.cos(a),-4.571,.064,.062,.049,8);
+   }
+   ball(lot,orange,u,y,-4.524,.054,.056,.037,8);
+ }
+}
+// Seven clusters of four rounded cloud volumes.
+const cloudWhite=mat(0xffffff,.95,0,0xd9f4ff,.35);
+for(let i=0;i<7;i++){
+ const x=-28+i*9.7,z=-15.6-(i%3)*1.66,h=4.69+rand()*1.12;
+ ball(lot,cloudWhite,x,h,z,2.237,.371,.952);
+ for(let j=-1;j<=1;j++)ball(lot,cloudWhite,x+j*1.091,h+.273,z,.921,.494+rand()*.624,.75);
+}
+// Inspector: individual boots, moving upper body, articulated arms and face
+const person=group(scene),body=group(person),head=group(body,0,1.687,0);
+const skin=mat(0xffbf8c,.73),hair=mat(0x513332,.68),eye=mat(0x241f35,.36);
+const uniform=mat(0x047f9f,.64),pant=mat(0x153754,.69),glove=mat(0xfff8dc,.55);
+ball(body,uniform,0,.857,0,.338,.431,.249,24);
+cyl(body,navy,0,.691,0,.294,.111,'y',24);
+box(body,sunny,0,.701,.264,.119,.095,.043,.02);
+box(body,pearl,0,.97,.236,.029,.409,.025,.009);
+box(body,lagoon,.312,.727,0,.16,.223,.195,.038);
+for(const s of [-1,1]){
+ box(body,sunny,s*.181,1.024,.172,.073,.339,.049,.02).rotation.x=-.168;
+ rod(body,pearl,[.028,1.095,.222],[s*.193,1.208,.096],.042);
+}
+plus(body,white,-.122,.953,.24,.111,.024);
+cyl(body,skin,0,1.27,0,.169,.22);
+// Reflective collar, pocket radio and belt pouch
+cyl(body,lagoon,0,1.224,0,.204,.09,'y',24,.92);
+box(body,navy,.303,.758,.067,.138,.146,.142,.033);
+box(body,pearl,.363,.769,.067,.041,.047,.082,.014);
+panel(body,navy,.109,.931,.244,.132,.208,.051,.028);
+box(body,mint,.109,.972,.274,.099,.046,.014,.006);
+for(let j=0;j<3;j++)box(body,slate,.109,.869+.024*j,.274,.086,.012,.014,.005);
+rod(body,ink,[.151,1.004,.245],[.15,1.119,.21],.015);
+box(body,pant,-.296,.72,-.003,.19,.184,.179,.033);
+box(body,orange,-.298,.77,-.008,.205,.071,.178,.025);
+cyl(body,steel,-.402,.745,0,.029,.014,'x',10);
+for(const s of [-1,1]){
+ box(body,pearl,s*.171,.851,.217,.082,.043,.038,.015);
+ ball(head,hair,s*.382,.093,.244,.057,.112,.089);
+}
+ball(head,hair,0,.021,-.071,.492,.508,.462,32);
+ball(head,skin,0,-.047,.045,.471,.461,.454,32);
+const blinks=[];
+for(const s of [-1,1]){
+ ball(head,skin,s*.451,-.082,.019,.104,.137,.091);
+ ball(head,0xf78a66,s*.491,-.086,.074,.052,.067,.039);
+ ball(head,hair,s*.421,.088,.143,.064,.169,.124);
+ const iris=group(head,s*.18,-.079,.464);
+ ball(iris,eye,0,0,0,.052,.084,.029);
+ ball(iris,snow,-.012,.031,.029,.017,.02,.01,10);
+ blinks.push(iris);
+ ball(head,0xff896c,s*.286,-.173,.387,.078,.04,.025).rotation.y=s*.62;
+ pipe(head,hair,[[s*.118,.045,.48],[s*.186,.071,.459],[s*.249,.052,.421]],.017);
+}
+ball(head,skin,0,-.153,.493,.043,.034,.028);
+pipe(head,0x763730,[[-.09,-.221,.45],[0,-.262,.443],[.09,-.221,.45]],.019);
+for(let i=0;i<4;i++)ball(head,hair,-.26+i*.167,.253,.374,.106,.115+(i%2)*.046,.083).rotation.z=-.42;
+// Yellow hard hat with raised ribs, brim and a rescue badge
+ball(head,sunny,0,.273,-.02,.559,.359,.546,32);
+cyl(head,orange,0,.252,0,.556,.093,'y',40);
+ball(head,sunny,0,.203,.056,.596,.074,.633,36);
+for(const s of [-1,1])pipe(head,sunny,[[s*.136,.397,-.48],[s*.136,.594,-.142],[s*.136,.623,.064],[s*.136,.552,.277],[s*.136,.371,.492]],.034);
+cyl(head,lagoon,0,.361,.523,.132,.062,'z',28);
+plus(head,white,0,.361,.562,.167,.026);
+const limbs=[];
+for(const s of [-1,1]){
+ const shoe=group(person);
+ box(shoe,rubber,0,.076,.059,.284,.145,.424,.07,2);
+ box(shoe,pant,0,.16,.032,.266,.181,.363,.087,2);
+ box(shoe,orange,0,.188,.184,.213,.056,.082,.025);
+ box(shoe,slate,0,.103,.208,.231,.062,.076,.026);
+ box(shoe,pearl,0,.232,.15,.171,.037,.054,.014);
+ box(shoe,sunny,0,.136,-.143,.169,.05,.04,.012);
+ const thigh=cyl(person,pant,0,0,0,.112,1),shin=cyl(person,pant,0,0,0,.101,1);
+ const knee=ball(person,pant,0,0,0,.108),shoulder=ball(person,uniform,0,0,0,.124);
+ const upper=cyl(person,uniform,0,0,0,.121,1),lower=cyl(person,uniform,0,0,0,.099,1);
+ const elbow=ball(person,uniform,0,0,0,.119),cuff=cyl(person,sunny,0,0,0,.11,1);
+ const hand=group(person);
+ ball(hand,glove,0,0,0,.112,.117,.129);
+ ball(hand,glove,-s*.065,.064,.051,.069,.066,.073);
+ const finger=group(hand,0,0,.044);
+ ball(finger,glove,0,0,.097,.052,.055,.125);
+ limbs.push({s,shoe,thigh,shin,knee,shoulder,upper,lower,elbow,cuff,hand,finger});
+}
+
+
+// All interaction cues are small solid objects in the scene.
+const lemon=mat(0xffcf22,.29,.12,0xffb810,.51),hint=group(scene);
+hoop(hint,orange,0,0,-.018,.205,.041);
+hoop(hint,lemon,0,0,.017,.203,.027);
+const ripple=group(scene);
+const rippleMat=lemon.clone();rippleMat.transparent=true;rippleMat.depthWrite=false;
+hoop(ripple,rippleMat,0,0,0,.211,.014,'z',32).castShadow=false;
+for(let i=0;i<6;i++){
+ const a=TAU*i/6;
+ box(hint,snow,.308*Math.cos(a),.308*Math.sin(a),0,.108,.037,.029,.013).rotation.z=a;
+}
+const sparkle=[];
+for(let i=0;i<12;i++){
+ const p=group(scene);
+ star(p,[lemon,white,mint][i%3],0,0,0,.068+(i%3)*.015);
+ sparkle.push(p);
+}
+const replay=group(camera);
+cyl(replay,pearl,0,-.047,-.039,.548,.084,'z',48);
+cyl(replay,sunny,0,0,0,.53,.118,'z',48);
+hoop(replay,snow,0,0,.057,.495,.04,'z',48);
+hoop(replay,ink,0,0,.082,.248,.046,'z',40,PI*1.6).rotation.z=-.6;
+outline(replay,ink,[[-.022,-.37],[-.106,-.091],[.112,-.269]],.081,.053,.012);
+replay.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false}});
+replay.visible=false;
+// Contact occlusion beneath the feet and tires, drawn on the pavement
+function contact(x,z,sx,sz,amount){
+ const m=new T.ShaderMaterial({transparent:true,depthWrite:false,uniforms:{strength:{value:amount}},
+ vertexShader:'varying vec2 vUv; void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+ fragmentShader:'varying vec2 vUv; uniform float strength; void main(){vec2 v=(2.0*vUv-1.0);float f=max(0.0,1.0-dot(v,v));gl_FragColor=vec4(.035,.105,.208,strength*f*f);}'});
+ const o=mesh(scene,geo('contact',()=>new T.PlaneGeometry(2,2)),m,x,.014,z);
+ o.rotation.x=-PI/2;o.scale.set(sx,sz,1);o.castShadow=o.receiveShadow=false;return o;
+}
+contact(-.063,0,5.928,2.471,.46);
+for(const x of [-2.97,2.83])for(const s of [-1,1])contact(x,s*1.24,.868,.494,.56);
+const underfoot=contact(0,0,.779,.504,.51);
+const undercot=contact(0,0,1.339,1.114,.239);
+const casterShadows=[];
+for(const x of [.567,1.713])for(const s of [-1,1]){
+ casterShadows.push({x,shade:contact(0,s*.51,.345,.215,.408)});
+}
+for(const l of limbs)l.shade=contact(0,0,.252,.374,.285);
+// Soft mechanical Foley only, generated locally after a touch. All play cues remain visual.
+let audio=null,noise=null;
+function enableFoley(){
+ try{
+   const Context=window.AudioContext||window.webkitAudioContext;
+   if(!Context)return;
+   if(!audio){
+     audio=new Context();
+     noise=audio.createBuffer(1,Math.ceil(audio.sampleRate*2),audio.sampleRate);
+     const values=noise.getChannelData(0);
+     for(let i=0;i<values.length;i++)values[i]=Math.random()*2-1;
+   }
+   if(audio.state==='suspended'||audio.state==='interrupted')audio.resume().catch(()=>{});
+ }catch(_){audio=null}
+}
+function friction(hz,end,seconds,vol,delay=0){
+ if(!audio||audio.state!=='running'||!noise)return;
+ const s=audio.createBufferSource(),g=audio.createGain(),filter=audio.createBiquadFilter();
+ const a=audio.currentTime+delay,b=a+seconds;
+ s.buffer=noise;filter.type='bandpass';filter.Q.value=1.83;
+ filter.frequency.setValueAtTime(hz,a);
+ filter.frequency.exponentialRampToValueAtTime(end,b);
+ g.gain.setValueAtTime(.0001,a);g.gain.linearRampToValueAtTime(vol,a+seconds*.165);
+ g.gain.exponentialRampToValueAtTime(.0001,b);
+ s.connect(filter);filter.connect(g);g.connect(audio.destination);s.start(a);s.stop(b+.01);
+}
+function clack(volume=1){
+ friction(1120,620,.075,.163*volume);
+ friction(474,186,.15,.318*volume,.01);
+}
+const stops=[0,4,8,13.5];
+const ends=[1.58,5.738,12.448]; // Bonnet open, shelf visible, wheel brakes locked
+function mechanisms(last,t){
+ if(last>t)return;
+ const pass=q=>last<q&&t>=q;
+ if(pass(.124)||pass(4.125)||pass(8.124))clack(.58);
+ if(pass(.37)||pass(8.491))friction(425,1424,.959,.066);
+ if(pass(4.482)){
+   friction(728,1581,1.18,.081);
+   friction(417,986,.769,.073,.444);
+ }
+ if(pass(1.566)||pass(5.702)||pass(9.651)||pass(12.202))clack();
+ if(pass(ends[2]))clack(.48);
+ if(pass(10.176)){
+   friction(286,812,1.54,.097);
+   for(let i=0;i<8;i++)friction(426,307,.171,.077,.21+i*.161);
+ }
+}
+
+// A single timeline keeps the three possible taps in order, even when tapped quickly.
+const knocks=[V(-3.378,1.659,1.31),V(-.124,1.927,1.57),V(4.206,1.69,1.106)];
+const sources=[V(-3.161,1.91,1.141),V(.784,2.326,1.357),V(5.532,1.755,.901)];
+let requested=0,t=0,now=0,reversing=false;
+let hOpen=0,dOpen=0,lift=0,pull=0;
+function moveVehicle(){
+ hOpen=span(t,.235,ends[0]);dOpen=span(t,4.473,ends[1]);
+ lift=span(t,8.312,9.696);pull=span(t,10.136,11.871);
+ hood.rotation.z=-1.614*hOpen;
+ door.position.z=1.33+.211*span(t,4.19,4.568);
+ door.position.x=.75+2.204*dOpen;
+ step.position.z=1.121+.515*span(t,4.45,5.122);
+ hatch.rotation.z=1.792*lift;
+ for(const q of gasSprings){
+   const end=q.b.clone().applyQuaternion(hatch.quaternion).add(hatch.position);
+   const joint=q.a.clone().lerp(end,Math.min(.882,.729/q.a.distanceTo(end)));
+   const mid=joint.clone().lerp(end,.5);
+   connect(q.sleeve,q.a,joint);connect(q.stage,joint,mid);connect(q.stem,mid,end);
+ }
+ bed.position.x=1.8+2.28*pull;
+ const extend=span(t,11.598,12.232);
+ bogie.position.y=.947*(1-extend);
+ undercot.position.x=bed.position.x+1.122;
+ undercot.visible=pull>.1;
+ undercot.material.uniforms.strength.value=.246*span(pull,.1,.938);
+ for(const pad of casterShadows){
+   pad.shade.position.x=bed.position.x+pad.x;
+   pad.shade.visible=extend>.38;
+   pad.shade.material.uniforms.strength.value=.473*span(extend,.38,1);
+ }
+ for(const q of scissors){
+   const y=.318+bogie.position.y;
+   const a=V(1.105+.57*q.k,1.222,q.z),b=V(1.105-.57*q.k,y,q.z);
+   const joint=a.clone().lerp(b,.782/a.distanceTo(b));
+   connect(q.sleeve,a,joint);connect(q.beam,joint,b);
+   q.pivot.position.y=(y+1.222)*.5;
+ }
+ for(const pedal of brakes)pedal.rotation.z=mix(-.492,.163,span(t,12.238,ends[2]));
+ const lit=span(t,ends[2],12.738)*(.55+.45*Math.sin(now*5.69));
+ sideLamp.emissiveIntensity=.102+lit*2.42;
+ beaconCore.emissiveIntensity=.097+lit*3.353;
+ beaconBright.emissiveIntensity=.092+lit*6;
+ warningLight.intensity=lit*2.055;
+ lightRays.visible=lit>.122;
+ lightRays.scale.setScalar(.81+.249*lit);
+ trace.visible=dOpen>.224;
+ if(trace.visible){
+   const cursor=(now*.711%1)*(pulsePoints.length-1),i=Math.floor(cursor);
+   const a=pulsePoints[i],b=pulsePoints[i+1];
+   pulseBead.position.set(mix(a[0],b[0],cursor-i),mix(a[1],b[1],cursor-i),.018);
+ }
+ const pendulum=Math.max(t-5.484,0);
+ scope.rotation.z=-.112*Math.sin(pendulum*9.7)*Math.exp(-pendulum*2.55);
+}
+function pose(){
+ const walkA=span(t,2.39,3.845),walkB=span(t,6.146,7.836);
+ const back=span(t,8.781,9.958),finish=span(t,12.464,13.421);
+ const shy=wave(t,.109,1.623),look=wave(t,1.265,2.649);
+ const scan=span(t,4.436,5.322)*(1-span(t,5.963,6.483));
+ const watch=span(t,8.226,8.92)*(1-span(t,9.102,9.648));
+ const walking=wave(t,2.39,3.845)+wave(t,6.146,7.836)+wave(t,8.781,9.958)
+  +wave(t,10.136,11.871)+wave(t,12.464,13.421);
+ const stride=(walkA*3+walkB*4.5+back*1.5+pull*2+finish)*TAU;
+ const bob=.052*Math.abs(Math.sin(stride))*walking;
+ const x=-4.328+3.436*walkA+5.827*walkB-.448*back+2.28*pull-.106*finish
+          -.115*shy+.419*look+.153*scan+.292*wave(t,8.413,9.937);
+ const z=1.924+.136*walkA-.105*walkB-1.955*back+1.247*finish
+          +.474*(wave(t,2.39,3.845)+wave(t,6.146,7.836))+.195*shy;
+ const yaw=1.51+.558*look+.228*scan-.169*walking-3.081*span(t,7.378,7.981)+.947*finish
+           -.846*wave(t,8.677,9.957);
+ person.position.set(x,0,z);person.rotation.y=yaw;
+ underfoot.position.set(x,.014,z);
+ body.position.y=.017*Math.sin(3.57*now)+bob-.116*look;
+ body.rotation.x=.292*look+.08*scan+.059*walking-.124*wave(t,10.136,11.871);
+ const glance=(.5+.5*Math.cos(now*2.48))*(1-clamp(look+walking+back+scan+watch));
+ const turn=span(t,7.34,7.97);
+ head.rotation.y=(-.353-.671*glance)*(1-2*turn)*(1-back)+.301*look+.338*scan-.241*walking+.279*finish;
+ head.rotation.x=.116*look+.147*back-.162*finish+.035*Math.sin(now*2.6)
+                  -.443*scan-.344*watch-.125*wave(t,.359,1.649);
+ head.rotation.z=.032*Math.sin(now*2.874)+finish*.125;
+ for(const eye of blinks)eye.scale.y=1-.949*Math.pow(Math.max(0,Math.cos((now+1.404)*1.736)),160);
+ const local=v=>v.clone().sub(person.position).applyAxisAngle(up,-yaw);
+ const tapIndex=t<2.4?0:t<6.15?1:2;
+ const at=stops[tapIndex];
+ const near=(tapIndex===0?1:span(t,at-.459,at))*(1-span(t,at+.16,at+.52));
+ const knock=.5+.5*Math.cos(now*5.123);
+ const signal=near*(.768+.232*knock);
+ const holding=span(t,9.626,10.132)*(1-span(t,ends[2],12.686));
+ for(const l of limbs){
+   const s=l.s,f=Math.sin(stride)*s*walking*(1-2*span(t,9.941,10.106)),k=Math.max(0,Math.cos(stride)*s)*walking;
+   const foot=V(s*.157,.148+.14*k,.219*f+.064*s);
+   l.shoe.position.set(foot.x,foot.y-.148,foot.z);l.shoe.rotation.x=.191*k;
+   l.shade.position.copy(V(foot.x,.015,foot.z+.032).applyAxisAngle(up,yaw)).add(person.position);
+   l.shade.rotation.order='YXZ';l.shade.rotation.y=yaw;
+   l.shade.material.uniforms.strength.value=.355-.309*k;
+   const hip=V(s*.159,.665+body.position.y,0);
+   const knee=hip.clone().lerp(foot,.52);knee.z+=.062+.135*k;
+   l.knee.position.copy(knee);connect(l.thigh,hip,knee);connect(l.shin,knee,foot);
+   const shoulder=V(s*.287,1.074,0).applyQuaternion(body.quaternion).add(body.position);
+   const hand=V(s*.398,.633+Math.abs(f)*.125+body.position.y,.148-.338*f);
+   const point=s===(tapIndex===2?-1:1)?near:0;
+   const target=local(knocks[tapIndex]);
+   shoulder.y+=point*.089;shoulder.z+=point*.113;
+   const direction=target.clone().sub(shoulder).normalize();
+   if(point>0)hand.lerp(target.clone().addScaledVector(direction,-.265-.175*(1-knock)*(1-span(t,at,at+.13))),point);
+   hand.lerp(local(V(bed.position.x+2.085,1.323,s*.393)),holding);
+   if(s>0){
+     hand.lerp(V(.352,1.119,.467),look);
+     hand.lerp(V(.372,1.246,.446),.75*scan);
+     hand.lerp(V(.598+.082*Math.cos(now*5.45),1.589+.102*Math.sin(now*5.45),.251),finish);
+   }
+   const elbow=shoulder.clone().lerp(hand,.507);
+   elbow.x+=s*(.108+.031*point);elbow.z-=.139*(1-holding);elbow.y-=.084;
+   l.shoulder.position.copy(shoulder);l.elbow.position.copy(elbow);
+   connect(l.upper,shoulder,elbow);connect(l.lower,elbow,hand);
+   connect(l.cuff,hand.clone().lerp(elbow,.264),hand.clone().lerp(elbow,.529));
+   l.hand.position.copy(hand);
+   l.finger.visible=point>.11;l.finger.scale.z=.02+.98*span(point,.11,.876);
+   const aim=V(0,-.57,1).normalize().lerp(direction,point).normalize();
+   l.hand.quaternion.setFromUnitVectors(V(0,0,1),aim);
+ }
+ const contactAge=t-at;
+ hint.visible=near>.02&&!reversing&&contactAge<.253;
+ hint.position.copy(knocks[tapIndex]);hint.position.z+=tapIndex===2 ? 0.312 : .042;
+ hint.rotation.z=.158*Math.sin(now*2.647);
+ hint.scale.setScalar(Math.max(.001,signal*(1-span(contactAge,.144,.253))));
+ const ping=span(contactAge,.107,.492);
+ ripple.visible=!reversing&&ping>0&&ping<1;
+ ripple.position.copy(hint.position);ripple.position.z+=.079+ping*.152;
+ ripple.scale.setScalar(.69+ping*1.61);
+ rippleMat.opacity=1-ping;
+}
+function rewards(){
+ let event=-1;
+ for(let i=0;i<3;i++){
+   const v=span(t,ends[i],ends[i]+.188),u=span(t,ends[i],ends[i]+.954);
+   const lens=indicators[i],{prize,home}=awards[i];
+   // A queued tap immediately reserves its own amber lens. Completion changes it to green.
+   const waiting=i<requested?1-v:0;
+   lens.color.setHex(0x507399).lerp(waitingTint,waiting).lerp(doneTint,v);
+   lens.emissive.copy(waitingTint).lerp(doneEmission,v);
+   lens.emissiveIntensity=.825*v+waiting*(.31+.23*Math.sin(8*now-i));
+   prize.visible=u>0;
+   prize.position.lerpVectors(sources[i],home,u);
+   prize.position.y+=1.417*Math.sin(u*PI);prize.position.z+=1.544*Math.sin(u*PI);
+   prize.scale.setScalar(Math.max(.01,span(u,0,.132)*(1+1.038*Math.sin(u*PI))));
+   prize.rotation.y=TAU*u;
+   if(t>=ends[i]&&t<ends[i]+.863)event=i;
+ }
+ for(let j=0;j<sparkle.length;j++){
+   const a=sparkle[j],angle=j*TAU/sparkle.length;
+   a.visible=event>=0;if(!a.visible)continue;
+   const u=(t-ends[event])/.863,r=(.24+Math.sqrt(u))*(j%2 ? 0.834 : 1.249);
+   a.position.copy(sources[event]).add(V(r*Math.cos(angle),r*Math.sin(angle)+u*.562,.305+.248*u));
+   a.rotation.z=angle+u*2.531;a.scale.setScalar(.003+Math.sin(u*PI));
+ }
+}
+
+
+// Weld static assemblies into indexed buffers. Local coordinates preserve each hinge.
+// Mirrored parts reverse their triangle order to keep their front faces on the outside.
+const dynamicMaterials=new Set(indicators);
+function bake(root,skip=[]){
+ const byFinish=new Map(),fixed=new Set(skip),batches=new Map();
+ root.updateWorldMatrix(true,true);
+ const inv=root.matrixWorld.clone().invert();
+ function visit(o){
+   if(fixed.has(o))return;
+   if(o.isMesh&&!o.material.transparent&&!dynamicMaterials.has(o.material)){
+     const m=o.material;
+     let surface=m;
+     if(m.emissiveIntensity===0){
+       const key=Math.round(m.roughness*6)+' '+Math.round(m.metalness*5);
+       if(!byFinish.has(key))byFinish.set(key,new T.MeshStandardMaterial({
+          roughness:m.roughness,metalness:m.metalness,vertexColors:true
+       }));
+       surface=byFinish.get(key);
+     }
+     if(!batches.has(surface))batches.set(surface,[]);
+     batches.get(surface).push(o);
+   }
+   o.children.forEach(visit);
+ }
+ visit(root);
+ const v=V(),m4=new T.Matrix4(),n3=new T.Matrix3();
+ for(const [surface,parts] of batches){
+   if(parts.length<2)continue;
+   let vertices=0,indices=0;
+   for(const part of parts){
+     const g=part.geometry;
+     vertices+=g.attributes.position.count;
+     indices+=g.index?g.index.count:g.attributes.position.count;
+   }
+   const pos=new Float32Array(vertices*3),norm=new Float32Array(vertices*3);
+   const rgb=surface.vertexColors?new Float32Array(vertices*3):null;
+   const triangles=vertices>65535?new Uint32Array(indices):new Uint16Array(indices);
+   let start=0,q=0;
+   for(const part of parts){
+     const g=part.geometry,p=g.attributes.position,n=g.attributes.normal;
+     m4.multiplyMatrices(inv,part.matrixWorld);n3.getNormalMatrix(m4);
+     const flip=m4.determinant()<0;
+     for(let i=0;i<p.count;i++){
+       const j=3*(start+i);
+       v.fromBufferAttribute(p,i).applyMatrix4(m4).toArray(pos,j);
+       v.fromBufferAttribute(n,i).applyNormalMatrix(n3).toArray(norm,j);
+       if(rgb)part.material.color.toArray(rgb,j);
+     }
+     const len=g.index?g.index.count:p.count;
+     for(let i=0;i<len;i+=3){
+       const j=i+(flip?2:1),k=i+(flip?1:2);
+       triangles[q++]=start+(g.index?g.index.getX(i):i);
+       triangles[q++]=start+(g.index?g.index.getX(j):j);
+       triangles[q++]=start+(g.index?g.index.getX(k):k);
+     }
+     start+=p.count;part.removeFromParent();
+   }
+   const g=new T.BufferGeometry();
+   g.setAttribute('position',new T.BufferAttribute(pos,3));
+   g.setAttribute('normal',new T.BufferAttribute(norm,3));
+   if(rgb)g.setAttribute('color',new T.BufferAttribute(rgb,3));
+   g.setIndex(new T.BufferAttribute(triangles,1));g.computeBoundingSphere();
+   mesh(root,g,surface,0,0,0);
+ }
+}
+for(const root of [lot,cab,bay,hood,door,hatch,step,hint,lightRays])bake(root);
+for(const pedal of brakes)bake(pedal);
+bake(bogie,brakes);
+bake(locker,[trace,scope]);bake(trace,[pulseBead]);bake(scope);
+bake(bed,[bogie,...scissors.flatMap(q=>[q.beam,q.pivot,q.sleeve])]);
+bake(head,blinks);bake(body,[head]);
+for(const leg of limbs)bake(leg.shoe);
+geos.clear();
+
+// Fit the silhouette by projecting the 3D extents onto the camera basis.
+// This works with a perspective frustum even when the nearer corners are much closer.
+let orbit=0,pitch=0,wantedOrbit=0,wantedPitch=0;
+let fx=0,fy=0,range=0;
+function frame(dt){
+ const damp=1-Math.exp(-dt*12);
+ orbit=mix(orbit,wantedOrbit,damp);pitch=mix(pitch,wantedPitch,damp);
+ const yaw=clamp(-.374+.107*hOpen+.378*span(t,4.45,7.638)+.128*lift+orbit,-1.111,1.056);
+ const el=clamp(.248+.109*hOpen-.127*dOpen+.05*lift+pitch,.103,.669);
+ const ca=Math.cos(yaw),sa=Math.sin(yaw),ce=Math.cos(el),se=Math.sin(el);
+ const right=V(ca,0,-sa),vert=V(-sa*se,ce,-ca*se),dir=V(sa*ce,se,ca*ce);
+ const v=Math.tan(camera.fov*PI/360),h=v*camera.aspect;
+ const qx=h*(.917-.032*(1-lift)),qy=v*.816;
+ let left=1e3,rightEdge=-1e3,low=1e3,high=-1e3;
+ function point(x,y,z){
+   const a=x*ca-z*sa,b=y*ce-(x*sa+z*ca)*se,c=(x*sa+z*ca)*ce+y*se;
+   left=Math.min(left,a-qx*c);rightEdge=Math.max(rightEdge,a+qx*c);
+   low=Math.min(low,b-qy*c);high=Math.max(high,b+qy*c);
+ }
+ for(const s of [-1,1]){
+   point(-4.36,.63,1.39*s);point(-4.28,1.84,1.32*s);
+   point(-1.46,4.019,1.23*s);point(-3.01,0,1.485*s);
+   point(-2.35-.31*hOpen,1.84+2.079*hOpen,1.326*s);
+   point(4.191,.639,1.392*s);point(4.185,3.641,1.389*s);point(2.83,0,1.488*s);
+   point(4.09+Math.sin(hatch.rotation.z)*2.57,3.47-2.57*Math.cos(hatch.rotation.z),1.16*s);
+   point(bed.position.x+2.17,1.392,.672*s);
+   point(person.position.x+.584*s,2.316,person.position.z);
+   point(person.position.x+.32*s,0,person.position.z+.251);
+   point(person.position.x+.564*s,1.635,person.position.z+.422);
+   point(1.041+s*1.528,3.815,1.142*s);
+ }
+ const k=range===0?1:1-Math.exp(-dt*9.6);
+ const d=Math.max((rightEdge-left)/(2*qx),(high-low)/(2*qy));
+ fx=mix(fx,(rightEdge+left)*.5,k);fy=mix(fy,(high+low)*.5+.149,k);
+ // Prevent a quick orbit from moving the vehicle past the edges during interpolation.
+ const safeWidth=Math.max(fx-left,rightEdge-fx)/qx;
+ const safeHeight=Math.max(fy-low,high-fy)/qy;
+ range=Math.max(mix(range,d,k),safeWidth*.983,safeHeight*.918);
+ const target=right.multiplyScalar(fx).addScaledVector(vert,fy);
+ camera.position.copy(target).addScaledVector(dir,range);camera.lookAt(target);atmosphere.position.copy(camera.position);
+ replay.visible=t>=stops[3]&&!reversing;
+ const edge=Math.min(h,v)*.132;
+ replay.position.set((h-edge)*2,(v-edge)*2,-2);replay.scale.setScalar(edge*2.285);
+}
+function resize(){
+ const w=Math.max(1,innerWidth),h=Math.max(1,innerHeight);
+ renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.75,Math.sqrt(3100000/(w*h))));
+ renderer.setSize(w,h,false);camera.aspect=w/h;
+ camera.fov=2*Math.atan(Math.max(.203,.368/camera.aspect))*180/PI;
+ camera.updateProjectionMatrix();range=0;
+}
+const canvas=renderer.domElement;
+let gesture=null,previous=0;
+canvas.addEventListener('pointerdown',e=>{
+ if(gesture||e.button!==0)return;
+ if(canvas.setPointerCapture&&canvas.hasPointerCapture&&!canvas.hasPointerCapture(e.pointerId)){
+   canvas.setPointerCapture(e.pointerId);
+ }
+ gesture={id:e.pointerId,x:e.clientX,y:e.clientY,a:wantedOrbit,b:wantedPitch,drag:false};
+});
+function trackPointer(e){
+ if(!gesture||gesture.id!==e.pointerId)return;
+ const dx=e.clientX-gesture.x,dy=e.clientY-gesture.y;
+ if(Math.hypot(dx,dy)>11)gesture.drag=true;
+ if(gesture.drag){
+   wantedOrbit=clamp(gesture.a-dx*2.31/innerWidth,-.874,.825);
+   wantedPitch=clamp(gesture.b+dy*1.16/innerHeight,-.165,.392);
+ }
+}
+canvas.addEventListener('pointermove',trackPointer);
+function tap(x,y){
+ // Even a tap during the rewind is saved for the next round.
+ if(requested<3){
+   enableFoley();
+   requested++;
+   wantedOrbit=wantedPitch=0;
+   return;
+ }
+ if(reversing)return;
+ const edge=Math.min(innerWidth,innerHeight)*.066;
+ if(replay.visible&&Math.hypot(innerWidth-edge-x,edge-y)<edge){
+   reversing=true;requested=0;wantedOrbit=wantedPitch=0;
+ }
+}
+canvas.addEventListener('pointerup',e=>{
+ if(!gesture||gesture.id!==e.pointerId)return;
+ trackPointer(e);
+ if(!gesture.drag)tap(e.clientX,e.clientY);
+ gesture=null;
+});
+for(const type of ['pointercancel','lostpointercapture'])canvas.addEventListener(type,e=>{
+ if(gesture&&e.pointerId===gesture.id)gesture=null;
+});
+canvas.addEventListener('contextmenu',e=>e.preventDefault());
+window.addEventListener('resize',resize);
+window.addEventListener('blur',()=>{gesture=null});
+document.addEventListener('visibilitychange',()=>{gesture=null;previous=0});
+resize();
+function render(ms){
+ // Keep all touch/hinge motion responsive, then ease off while waiting for a tap.
+ const busy=gesture||reversing||t!==stops[requested]||Math.abs(wantedOrbit-orbit)+Math.abs(wantedPitch-pitch)>.0002;
+ if(previous&&ms-previous<(busy?13:29)){
+   requestAnimationFrame(render);return;
+ }
+ const dt=previous?Math.min(.067,Math.max(0,(ms-previous)*.001)):0;
+ previous=ms;now+=dt;
+ const before=t;
+ if(reversing){
+   t=Math.max(0,t-dt*4.236);
+   if(!t)reversing=false;
+ }else{
+   // Finish the intervening walk briskly if another tap has already arrived.
+   const hurry=requested>1&&t<stops[requested-1];
+   const walkingNow=wave(t,2.09,3.972)+wave(t,5.908,7.984);
+   t=Math.min(stops[requested],t+dt*(hurry?1.25+.512*walkingNow:1));
+ }
+ mechanisms(before,t);moveVehicle();pose();rewards();frame(dt);
+ renderer.render(scene,camera);requestAnimationFrame(render);
+}
+requestAnimationFrame(render);
+})();
+</script>
+</body>
+</html>
