@@ -218,4 +218,146 @@ function frame(now){
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-</script></body></html>
+</script><script>
+// Lyria BGM add-only module for 261227-c58 (bed-hand). Design: design.md (Carbon)
+// Own AudioContext; does not touch the game's existing Web Audio sounds. Reads window.state read-only.
+(function(){
+  var LOOP_START=0.500, LOOP_END=191.500, XFADE=6.000, PERIOD=(LOOP_END-LOOP_START)-XFADE; // 185.000
+  var MASTER=0.22;
+  var ctx=null, buffer=null, startupGain=null, phaseGain=null, duckGain=null, toneFilter=null, masterGain=null;
+  var started=false, schedTimer=null, pollTimer=null, nextWhen=0, suspendTimer=null;
+  var prevPhase=null, prevChain=null, prevStars=null;
+  function eqCurve(asc,n){ var a=new Float32Array(n); for(var i=0;i<n;i++){ var t=i/(n-1); a[i]=asc?Math.sin(t*Math.PI/2):Math.cos(t*Math.PI/2);} return a; }
+  var CURVE_IN=eqCurve(true,256), CURVE_OUT=eqCurve(false,256);
+  function readState(){ try{ return window.state||null; }catch(e){ return null; } }
+  function phaseParams(s){
+    var phase=(typeof s.phase==='string')?s.phase:'idle';
+    var c=(typeof s.chain==='number')?Math.min(8,Math.max(0,s.chain)):0;
+    if(phase==='chaining') return {mult:1.00+0.015*c, lpf:2400+250*c, tau:0.18};
+    if(phase==='inverting') return {mult:1.18, lpf:5600, tau:0.45};
+    if(phase==='waiting') return {mult:0.82, lpf:1900, tau:0.50};
+    if(phase==='returning') return {mult:0.94, lpf:2200, tau:0.60};
+    return {mult:1.00, lpf:2400, tau:0.40};
+  }
+  function applyPhase(s, fastSync){
+    if(!phaseGain||!ctx) return;
+    var p=phaseParams(s), t=ctx.currentTime, tau=fastSync?0.10:p.tau;
+    phaseGain.gain.setTargetAtTime(p.mult, t, tau);
+    toneFilter.frequency.setTargetAtTime(p.lpf, t, tau);
+  }
+  function duck(target, atk, hold, rel){
+    if(!duckGain||!ctx) return;
+    var t=ctx.currentTime, v=Math.max(0.0001, duckGain.gain.value);
+    duckGain.gain.cancelScheduledValues(t);
+    duckGain.gain.setValueAtTime(v, t);
+    var tgt=Math.min(v, target);
+    duckGain.gain.linearRampToValueAtTime(tgt, t+atk);
+    duckGain.gain.setValueAtTime(tgt, t+atk+hold);
+    duckGain.gain.exponentialRampToValueAtTime(1.000, t+atk+hold+rel);
+  }
+  function makeSlot(when){
+    var src=ctx.createBufferSource(); src.buffer=buffer;
+    var g=ctx.createGain(); g.gain.value=0;
+    src.connect(g); g.connect(startupGain);
+    src.start(when, LOOP_START, (LOOP_END-LOOP_START)+XFADE);
+    g.gain.setValueCurveAtTime(CURVE_IN, when, XFADE);
+    g.gain.setValueAtTime(1, when+PERIOD);
+    g.gain.setValueCurveAtTime(CURVE_OUT, when+PERIOD, XFADE);
+  }
+  function armScheduler(first){
+    makeSlot(first); nextWhen=first+PERIOD;
+    if(schedTimer) clearInterval(schedTimer);
+    schedTimer=setInterval(function(){
+      if(!ctx||ctx.state!=='running') return;
+      if(ctx.currentTime>=nextWhen-1.500){ makeSlot(nextWhen); nextWhen+=PERIOD; }
+    },250);
+  }
+  function poll(){
+    var s=readState(); if(!s||!ctx) return;
+    var phase=(typeof s.phase==='string')?s.phase:'idle';
+    var chain=(typeof s.chain==='number')?s.chain:0;
+    var stars=(typeof s.stars==='number')?s.stars:0;
+    if(prevPhase===null){ prevPhase=phase; prevChain=chain; prevStars=stars; applyPhase(s, true); return; }
+    if(stars>prevStars){ duck(0.65,0.030,0.250,0.550); }
+    else if(chain!==prevChain){ duck(0.72,0.025,0.120,0.380); }
+    if(phase!==prevPhase || phase==='chaining'){ applyPhase(s, false); }
+    prevPhase=phase; prevChain=chain; prevStars=stars;
+  }
+  function startPoll(){ if(pollTimer) clearInterval(pollTimer); pollTimer=setInterval(poll,50); }
+  function buildGraph(){
+    startupGain=ctx.createGain(); startupGain.gain.value=1;
+    toneFilter=ctx.createBiquadFilter(); toneFilter.type='lowpass'; toneFilter.frequency.value=2400; toneFilter.Q.value=0.707;
+    phaseGain=ctx.createGain(); phaseGain.gain.value=1.00;
+    duckGain=ctx.createGain(); duckGain.gain.value=1.00;
+    masterGain=ctx.createGain(); masterGain.gain.value=0.0001;
+    startupGain.connect(toneFilter); toneFilter.connect(phaseGain); phaseGain.connect(duckGain); duckGain.connect(masterGain); masterGain.connect(ctx.destination);
+  }
+  function begin(){
+    if(started||!ctx||!buffer) return; started=true;
+    buildGraph();
+    var t0=ctx.currentTime+0.350;
+    masterGain.gain.setValueAtTime(0.0001, t0);
+    masterGain.gain.linearRampToValueAtTime(MASTER, t0+3.500);
+    armScheduler(t0);
+    startPoll();
+    window.__lyriaBgm={playing:true, duration:buffer.duration, ctx:ctx};
+  }
+  function fetchWithTimeout(url, ms){
+    return new Promise(function(resolve, reject){
+      var ctrl=(typeof AbortController!=='undefined')?new AbortController():null;
+      var timer=setTimeout(function(){ if(ctrl) ctrl.abort(); reject(new Error('timeout')); }, ms);
+      fetch(url, ctrl?{signal:ctrl.signal}:{}).then(function(r){
+        clearTimeout(timer);
+        if(!r.ok){ var e=new Error('http '+r.status); e.status=r.status; reject(e); return; }
+        r.arrayBuffer().then(resolve, reject);
+      }, function(e){ clearTimeout(timer); reject(e); });
+    });
+  }
+  function load(attempt){
+    fetchWithTimeout('bgm_main.mp3', 10000).then(function(ab){
+      return ctx.decodeAudioData(ab);
+    }).then(function(buf){
+      buffer=buf; begin();
+    }).catch(function(e){
+      var st=e&&e.status;
+      var retryable = (st===undefined) || st===408 || st===429 || (st>=500&&st<=599);
+      if(!retryable){ console.warn('lyria bgm disabled'); return; }
+      if(attempt<3){
+        var waits=[1500,3000,6000];
+        setTimeout(function(){ load(attempt+1); }, waits[attempt]);
+      } else { console.warn('lyria bgm disabled'); }
+    });
+  }
+  function init(){
+    if(ctx) { if(ctx.state==='suspended') ctx.resume(); return; }
+    try{ ctx=new (window.AudioContext||window.webkitAudioContext)(); }catch(e){ return; }
+    if(ctx.state==='suspended') ctx.resume();
+    load(0);
+  }
+  document.addEventListener('pointerdown', function(){ init(); }, {passive:true});
+  document.addEventListener('visibilitychange', function(){
+    if(!ctx||!masterGain) return;
+    if(document.hidden){
+      var t=ctx.currentTime;
+      masterGain.gain.cancelScheduledValues(t);
+      masterGain.gain.setValueAtTime(Math.max(0.0001, masterGain.gain.value), t);
+      masterGain.gain.linearRampToValueAtTime(0.0001, t+0.180);
+      if(suspendTimer) clearTimeout(suspendTimer);
+      suspendTimer=setTimeout(function(){ if(document.hidden&&ctx) ctx.suspend(); },200);
+    } else {
+      if(suspendTimer){ clearTimeout(suspendTimer); suspendTimer=null; }
+      var s=readState(); if(s){ prevPhase=(typeof s.phase==='string')?s.phase:null; prevChain=(typeof s.chain==='number')?s.chain:null; prevStars=(typeof s.stars==='number')?s.stars:null; applyPhase(s, true); }
+      if(ctx.state==='suspended'||ctx.state==='interrupted') ctx.resume();
+      setTimeout(function(){
+        if(!ctx||!masterGain) return;
+        var t=ctx.currentTime;
+        masterGain.gain.cancelScheduledValues(t);
+        masterGain.gain.setValueAtTime(0.0001, t);
+        masterGain.gain.linearRampToValueAtTime(MASTER, t+1.200);
+      },150);
+    }
+  });
+})();
+
+</script>
+</body></html>
