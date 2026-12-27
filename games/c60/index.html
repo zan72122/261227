@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>UFOで うしを さらう</title>
+<style>html,body{margin:0;padding:0;background:#060a1c;overflow:hidden}canvas{display:block;width:100vw;height:100vh;touch-action:none}</style>
+</head><body>
+<canvas id="cv" width="1194" height="834"></canvas>
+<script>
+"use strict";
+const W=1194,H=834,cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+// ---- deterministic rng ----
+let seed=1234567; function rnd(){seed=(seed*1103515245+12345)&0x7fffffff;return seed/0x7fffffff;}
+// ---- audio ----
+let AC=null; function ac(){if(!AC){try{AC=new (window.AudioContext||window.webkitAudioContext)();}catch(e){}} if(AC&&AC.state==='suspended')AC.resume(); return AC;}
+function tone(f,t0,dur,type,vol,slide){const a=ac();if(!a)return;const o=a.createOscillator(),g=a.createGain();o.type=type||'sine';o.frequency.setValueAtTime(f,a.currentTime+t0);if(slide)o.frequency.exponentialRampToValueAtTime(slide,a.currentTime+t0+dur);g.gain.setValueAtTime(0.0001,a.currentTime+t0);g.gain.exponentialRampToValueAtTime(vol||0.08,a.currentTime+t0+0.03);g.gain.exponentialRampToValueAtTime(0.0001,a.currentTime+t0+dur);o.connect(g);g.connect(a.destination);o.start(a.currentTime+t0);o.stop(a.currentTime+t0+dur+0.05);}
+function sndBeam(){tone(180,0,0.7,'sawtooth',0.03,520);tone(1240,0,0.7,'sine',0.02,1800);}
+function sndLift(n){for(let i=0;i<Math.min(n+2,7);i++)tone(523*Math.pow(1.122,i),i*0.07,0.28,'triangle',0.07);}
+function sndPop(){tone(880,0,0.12,'square',0.04,440);}
+function sndGold(){[1046,1318,1568,2093].forEach((f,i)=>tone(f,i*0.08,0.3,'sine',0.06));}
+// ---- pasture geometry: trapezoid, x in meters 0..36, z 0..24 (z=0 front) ----
+function proj(x,z){const t=z/24; const y=748-(748-290)*t; const half=(960/2)+((680/2)-(960/2))*t; const cx=597; const px=cx-half+ (x/36)*(half*2); const s=1-0.45*t; return {x:px,y:y,s:s};}
+// ---- state ----
+const S={phase:'aimX', // aimX -> aimZ -> beam -> lift -> return -> aimX ... ending
+ t:0,stage:0,captured:0,captList:[],rings:[],orbs:0,clover:0,goldCaught:false,rushDone:false,
+ ufo:{x:1.5,z:1.2,tx:1.5,tz:1.2},pressing:false,pressT:0,beamT:0,liftT:0,retT:0,hitstop:0,
+ beamList:[],farmerHat:0,endT:0,resetHold:0,flies:[],shoot:0,msgPulse:0};
+window.state=S;
+// stars
+const stars=[];for(let i=0;i<180;i++)stars.push({x:rnd()*W,y:rnd()*300,r:0.6+rnd()*1.5,tw:rnd()*6.28});
+// trees / grass tufts (fixed positions)
+const trees=[];for(let i=0;i<14;i++)trees.push({x:2+rnd()*32,z:3+rnd()*20,s:0.8+rnd()*0.7});
+const grass=[];for(let i=0;i<45;i++)grass.push({x:1+rnd()*34,z:0.5+rnd()*23,ph:rnd()*6.28});
+// cows
+let cowId=0;
+function mkCow(x,z,gold){const pats=['#f5f2ea','#2b2b30','#8a5a33','#f5f2ea'];return {id:cowId++,x:x,z:z,dir:rnd()*6.28,sp:0.5+rnd()*0.7,state:'walk',grazeT:2+rnd()*5,pat:gold?4:(cowId%4),gold:!!gold,legPh:rnd()*6.28,lift:0,wig:0,scale:gold?1.06:1};}
+let cows=[];for(let i=0;i<16;i++)cows.push(mkCow(3+rnd()*30,2+rnd()*20,false));
+let goldCow=null;
+const farmer={x:30,z:4,dir:-1,sp:0.9,tilt:0};
+// fireflies
+for(let i=0;i<25;i++)S.flies.push({x:rnd()*W,y:350+rnd()*400,ph:rnd()*6.28});
+// ---- input: long-press stages ----
+let pDown=false,pT0=0;
+cv.addEventListener('pointerdown',e=>{ac();pDown=true;pT0=performance.now();
+ if(S.phase==='ending'){S.resetHold=0.0001;return;}
+ if(S.phase==='aimX'||S.phase==='aimZ'){S.pressing=true;S.pressT=0;}
+});
+window.addEventListener('pointerup',()=>{ if(!pDown)return; pDown=false;
+ if(S.phase==='ending'){S.resetHold=0;return;}
+ if(!S.pressing)return; S.pressing=false;
+ if(S.phase==='aimX'){S.ufo.tx=S.ufo.x;S.phase='aimZ';sndPop();}
+ else if(S.phase==='aimZ'){S.ufo.tz=S.ufo.z;startBeam();}
+});
+function startBeam(){S.phase='beam';S.beamT=0;S.beamList=[];S.hitstop=0;sndBeam();
+ // cows near target begin walking toward the spot (gathering chain)
+ for(const c of cows){const d=Math.hypot(c.x-S.ufo.x,c.z-S.ufo.z); if(d<7){c.state='gather';}}
+ if(goldCow){const d=Math.hypot(goldCow.x-S.ufo.x,goldCow.z-S.ufo.z); if(d<7)goldCow.state='gather';}
+}
+// ---- update ----
+let last=performance.now();
+function update(dt){S.t+=dt; S.cowCount=cows.length+(goldCow?1:0); S.ufoX=Math.round(S.ufo.x*10)/10; S.ufoZ=Math.round(S.ufo.z*10)/10;
+ // stage progression (irreversible)
+ let st=0; if(S.captured>=4||S.t>50)st=1; if(S.captured>=9||S.t>130)st=2; if(S.captured>=14)st=3;
+ if(st>S.stage){S.stage=st;
+   if(st===1&&!goldCow){goldCow=mkCow(-2,12,true);goldCow.state='run';}
+   if(st===3&&!S.rushDone){S.rushDone=true; const n=14+Math.min(14,Math.floor(S.captured*0.85)+S.orbs); for(let i=0;i<n;i++)cows.push(mkCow(30+rnd()*4,18+rnd()*4,false));}
+ }
+ // UFO movement while pressing
+ if(S.pressing){
+   if(S.phase==='aimX'){S.ufo.x=Math.min(35,S.ufo.x+13.5*dt);}
+   if(S.phase==='aimZ'){S.ufo.z=Math.min(23,S.ufo.z+10.5*dt);}
+   S.pressT+=dt;
+ } else if(S.phase==='return'){
+   S.retT+=dt; const k=Math.min(1,S.retT/0.97);
+   S.ufo.x=S.ufo.tx+(1.5-S.ufo.tx)*k; S.ufo.z=S.ufo.tz+(1.2-S.ufo.tz)*k;
+   if(k>=1){S.phase='aimX';}
+ }
+ // cows wander
+ const all=goldCow?cows.concat([goldCow]):cows;
+ for(const c of all){
+   if(c.state==='lift')continue;
+   c.legPh+=dt*6;
+   if(c.state==='gather'){const dx=S.ufo.x-c.x,dz=S.ufo.z-c.z,d=Math.hypot(dx,dz); if(d>0.6){c.x+=dx/d*2.2*dt;c.z+=dz/d*2.2*dt;} continue;}
+   if(c.state==='run'){c.x+=3.4*dt; c.dir=0; if(c.x>38){goldCow=null;} continue;}
+   c.grazeT-=dt;
+   if(c.grazeT<0){c.state=(c.state==='walk')?'graze':'walk'; c.grazeT=2+rnd()*5; if(c.state==='walk')c.dir=rnd()*6.28;}
+   if(c.state==='walk'){c.x+=Math.cos(c.dir)*c.sp*dt; c.z+=Math.sin(c.dir)*c.sp*0.6*dt;
+     if(c.x<1.2){c.x=1.2;c.dir=0;} if(c.x>34.8){c.x=34.8;c.dir=Math.PI;} if(c.z<0.6){c.z=0.6;c.dir=Math.PI/2;} if(c.z>23){c.z=23;c.dir=-Math.PI/2;}}
+ }
+ // farmer patrol
+ farmer.x+=farmer.dir*farmer.sp*dt; if(farmer.x<4){farmer.x=4;farmer.dir=1;} if(farmer.x>32){farmer.x=32;farmer.dir=-1;}
+ if(S.farmerHat>0)S.farmerHat=Math.max(0,S.farmerHat-dt*0.8);
+ // beam phases
+ if(S.phase==='beam'){S.beamT+=dt;
+   if(S.beamT>=0.68&&S.hitstop<=0){
+     // decide catch set
+     const R=3.4+S.orbs*0.06;
+     S.beamList=all.filter(c=>Math.hypot(c.x-S.ufo.x,c.z-S.ufo.z)<=R);
+     const fD=Math.hypot(farmer.x-S.ufo.x,farmer.z-S.ufo.z);
+     if(fD<=R){S.farmerHat=1; farmer.tilt=1;}
+     if(S.beamList.length>0){S.hitstop=0.16; S.phase='hitstop'; sndLift(S.beamList.length);}
+     else {S.phase='return'; S.retT=0; S.ufo.tx=S.ufo.x; S.ufo.tz=S.ufo.z;}
+   }
+ } else if(S.phase==='hitstop'){S.hitstop-=dt; if(S.hitstop<=0){S.phase='lift'; S.liftT=0; for(const c of S.beamList)c.state='lift';}}
+ else if(S.phase==='lift'){S.liftT+=dt; const k=Math.min(1,S.liftT/1.1);
+   for(const c of S.beamList){c.lift=k; c.wig=Math.sin(S.t*30)*0.3*(1-k);}
+   if(k>=1){ // captured
+     for(const c of S.beamList){S.captured++; S.captList.push(c.pat);
+       if(c.gold){S.goldCaught=true; sndGold();}
+       const idx=cows.indexOf(c); if(idx>=0)cows.splice(idx,1); if(c.gold)goldCow=null;
+     }
+     // light ring + clover at beam spot
+     S.rings.push({x:S.ufo.x,z:S.ufo.z,t:S.t,n:S.beamList.length}); if(S.rings.length>36)S.rings.shift();
+     if(S.beamList.length>=3){S.orbs=Math.min(12,S.orbs+1);}
+     S.beamList=[]; S.phase='return'; S.retT=0; S.ufo.tx=S.ufo.x; S.ufo.tz=S.ufo.z;
+     if(cows.length===0&&!goldCow&&S.stage>=3){S.phase='ending'; S.endT=0;}
+     else if(cows.length===0&&!goldCow){ // keep world alive if emptied early: barn releases more
+       for(let i=0;i<8;i++)cows.push(mkCow(30+rnd()*4,18+rnd()*4,false)); }
+   }
+ }
+ if(S.phase==='ending'){S.endT+=dt; farmer.tilt=Math.min(1,farmer.tilt+dt*0.5);
+   if(S.resetHold>0){S.resetHold+=dt; if(S.resetHold>1.2){resetAll();}}
+ }
+ S.shoot-=dt; if(S.stage>=2&&S.shoot<0){S.shoot=4+rnd()*5;}
+}
+function resetAll(){cows=[];for(let i=0;i<16;i++)cows.push(mkCow(3+rnd()*30,2+rnd()*20,false));
+ S.captured=0;S.captList=[];S.rings=[];S.orbs=0;S.stage=0;S.rushDone=false;S.goldCaught=false;goldCow=null;
+ S.ufo.x=1.5;S.ufo.z=1.2;S.phase='aimX';farmer.tilt=0;}
+// ---- drawing helpers ----
+function ellipse(x,y,rx,ry,col){ctx.fillStyle=col;ctx.beginPath();ctx.ellipse(x,y,rx,ry,0,0,6.29);ctx.fill();}
+function drawCow(c){const p=proj(c.x,c.z); const liftY=c.lift? c.lift*330:0; const x=p.x+(c.wig?Math.sin(S.t*25)*6*c.lift:0), y=p.y-14*p.s-liftY; const s=p.s*c.scale*(1-c.lift*0.25);
+ ctx.save();ctx.translate(x,y);ctx.scale(s,s);
+ // shadow (stays on ground when lifting)
+ ctx.restore(); const gp=proj(c.x,c.z); ellipse(gp.x,gp.y,26*p.s*(1-c.lift*0.4),7*p.s,'rgba(0,0,0,0.35)');
+ const fl=(c.state!=='lift'&&Math.cos(c.dir)<0)?-1:1;
+ ctx.save();ctx.translate(x,y);ctx.scale(s*fl,s);
+ const cols=['#f5f2ea','#2b2b30','#8a5a33','#f5f2ea','#f7c948'];
+ const body=c.gold?'#f7c948':cols[c.pat];
+ // legs
+ ctx.strokeStyle=body;ctx.lineWidth=5;ctx.lineCap='round';
+ const lp=(c.state==='walk'||c.state==='run'||c.state==='gather')?Math.sin(c.legPh)*6:(c.state==='lift'?8:0);
+ for(const [lx,ph] of [[-14,0],[14,0],[-8,3.1],[8,3.1]]){ctx.beginPath();ctx.moveTo(lx,6);ctx.lineTo(lx+Math.sin(c.legPh+ph)* (c.state==='lift'?3:1)* (lp?1:0)+ (c.state==='lift'?(lx<0?-3:3):0),20);ctx.stroke();}
+ // body
+ ctx.fillStyle=body; ctx.beginPath(); ctx.ellipse(0,0,24,14,0,0,6.29); ctx.fill();
+ if(!c.gold){ctx.fillStyle=(c.pat===1)?'#f5f2ea':'#3a3a40';
+   if(c.pat!==2){ellipse(-8,-3,7,5,ctx.fillStyle);ellipse(9,3,6,4.4,ctx.fillStyle);} else {ctx.fillStyle='#e8d9b0';ellipse(-6,-2,8,5,'#e8d9b0');ellipse(10,2,6,4,'#e8d9b0');}}
+ // head
+ const hx=26,hy=c.state==='graze'?8:-4;
+ ctx.fillStyle=body; ctx.beginPath(); ctx.ellipse(hx,hy,9,7,0,0,6.29); ctx.fill();
+ ellipse(hx-6,hy-7,4,2.6,'#efe9dc');ellipse(hx+6,hy-7,4,2.6,'#efe9dc'); // ears
+ ellipse(hx+3,hy+3,4.6,3,'#e8a7b8'); // muzzle
+ ctx.fillStyle='#20222c';ellipse(hx+1,hy-2,1.5,1.8,'#20222c');
+ if(c.gold){ctx.fillStyle='#fff3b0';for(let i=0;i<3;i++)ellipse(-10+i*10,-10,2,2,'#fff3b0');}
+ ctx.restore();
+}
+function drawFarmer(){const p=proj(farmer.x,farmer.z);
+ // red lantern glow
+ const g=ctx.createRadialGradient(p.x,p.y-20,4,p.x,p.y-20,68); g.addColorStop(0,'rgba(255,60,60,0.5)');g.addColorStop(1,'rgba(255,60,60,0)');
+ ctx.fillStyle=g; ctx.beginPath();ctx.arc(p.x,p.y-20,68,0,6.29);ctx.fill();
+ ctx.save();ctx.translate(p.x,p.y);ctx.scale(p.s,p.s);
+ ctx.strokeStyle='#31456e';ctx.lineWidth=5;ctx.lineCap='round';
+ ctx.beginPath();ctx.moveTo(-3,-16);ctx.lineTo(-4,0);ctx.moveTo(3,-16);ctx.lineTo(5,0);ctx.stroke();
+ ctx.fillStyle='#7a4a21';ctx.beginPath();ctx.ellipse(0,-22,9,11,0,0,6.29);ctx.fill(); // body coat
+ ctx.fillStyle='#f2c79b';ctx.beginPath();ctx.arc(0,-38,7,0,6.29);ctx.fill(); // face
+ ctx.save();ctx.translate(0,-46-(S.farmerHat>0?Math.sin(S.farmerHat*Math.PI)*16:0));ctx.rotate(S.farmerHat>0?S.farmerHat*6.28:(S.phase==='ending'?-0.3:0));
+ ellipse(0,0,13,3.4,'#e8c85a');ellipse(0,-3,7,4,'#e8c85a');ctx.restore(); // straw hat (floats & spins when beam hits farmer)
+ // lantern in hand
+ const lx=farmer.dir*12,ly=-20+Math.sin(S.t*3)*1.5; ellipse(lx,ly,4.4,5.6,'#ff5040'); ellipse(lx,ly,2,2.6,'#ffd9a0');
+ ctx.restore();
+ if(S.phase==='ending'){const p2=proj(farmer.x,farmer.z); ctx.fillStyle='#f2c79b'; /* head tilt mark via raised face */ }
+}
+function drawUFO(){const base=proj(S.ufo.x,S.ufo.z); const ux=base.x, uy=base.y-195+Math.sin(S.t*1.7)*5;
+ // spot on ground
+ const overFarmer=Math.hypot(farmer.x-S.ufo.x,farmer.z-S.ufo.z)<=3.4;
+ const spotCol=overFarmer?'rgba(255,51,68,0.5)':'rgba(160,255,190,0.4)';
+ ellipse(base.x,base.y,44*base.s,11*base.s,spotCol);
+ // beam
+ if(S.phase==='beam'||S.phase==='hitstop'||S.phase==='lift'){
+   const bw=44*base.s, bh=base.y-uy;
+   const grd=ctx.createLinearGradient(0,uy,0,base.y); grd.addColorStop(0,'rgba(170,255,200,0.55)');grd.addColorStop(1,'rgba(170,255,200,0.18)');
+   ctx.fillStyle=grd; ctx.beginPath(); ctx.moveTo(ux-16,uy+16); ctx.lineTo(ux+16,uy+16); ctx.lineTo(ux+bw,base.y); ctx.lineTo(ux-bw,base.y); ctx.closePath(); ctx.fill();
+ }
+ ctx.save();ctx.translate(ux,uy);
+ // dome with captured cows
+ ctx.fillStyle='rgba(190,235,255,0.85)'; ctx.beginPath(); ctx.ellipse(0,-16,72,27,0,Math.PI,0); ctx.fill();
+ ctx.save(); ctx.beginPath(); ctx.ellipse(0,-16,72,27,0,Math.PI,0); ctx.clip();
+ const n=Math.min(S.captList.length,60);
+ for(let i=0;i<n;i++){const row=Math.floor(i/12), col=i%12; const mx=-61+col*11.2, my=-7-row*9.5;
+   ctx.fillStyle=S.captList[i]===4?'#f7c948':(S.captList[i]===1?'#2b2b30':'#f5f2ea'); ctx.beginPath();ctx.ellipse(mx,my,5.2,4,0,0,6.29);ctx.fill();
+   ctx.fillStyle='#e8a7b8'; ctx.beginPath();ctx.ellipse(mx+3.4,my+1.6,1.9,1.4,0,0,6.29);ctx.fill();
+   ctx.fillStyle='#20222c'; ctx.beginPath();ctx.ellipse(mx+1.4,my-1.2,0.8,0.9,0,0,6.29);ctx.fill();}
+ ctx.restore();
+ // saucer
+ const grd2=ctx.createLinearGradient(0,0,0,26); grd2.addColorStop(0,'#cfd8ea');grd2.addColorStop(1,'#71809f');
+ ctx.fillStyle=grd2; ctx.beginPath(); ctx.ellipse(0,6,98,22,0,0,6.29); ctx.fill();
+ ctx.fillStyle='#8fa2c4'; ctx.beginPath(); ctx.ellipse(0,0,60,13,0,0,6.29); ctx.fill();
+ // cabin glow grows with captures
+ const glow=0.25+Math.min(0.6,S.captured*0.02); ellipse(0,-4,40,8,'rgba(255,240,170,'+glow+')');
+ // rim lights
+ for(let i=0;i<8;i++){const a=i/8*6.28; const lx=Math.cos(a)*86, ly=8+Math.sin(a)*10; ellipse(lx,ly,4,3,['#ff7676','#ffd166','#8affc1','#7ac7ff'][i%4]);}
+ ctx.restore();
+ // aim guide while aiming
+ if(S.phase==='aimX'||S.phase==='aimZ'){ctx.strokeStyle='rgba(255,255,255,0.35)';ctx.setLineDash([6,8]);ctx.beginPath();
+   if(S.phase==='aimX'){ctx.moveTo(base.x-300,base.y);ctx.lineTo(base.x+340,base.y);} else {ctx.moveTo(base.x,base.y+40);ctx.lineTo(base.x,base.y-300);}
+   ctx.stroke();ctx.setLineDash([]);}
+}
+function draw(){
+ ctx.clearRect(0,0,W,H);
+ // sky
+ const skyCols=[['#0a1230','#1b2a5e'],['#070d28','#16224e'],['#05081f','#101a3e'],['#1a1430','#3a2a55']][S.stage];
+ const g=ctx.createLinearGradient(0,0,0,420); g.addColorStop(0,skyCols[0]);g.addColorStop(1,skyCols[1]); ctx.fillStyle=g; ctx.fillRect(0,0,W,430);
+ // moon: true crescent as one closed path (outer arc + inner arc), no overlay circle
+ ctx.fillStyle='#f5eeda'; ctx.beginPath();
+ ctx.arc(1050,80,34,-1.15,1.15,false);
+ ctx.arc(1030,80,27,0.95,-0.95,true);
+ ctx.closePath(); ctx.fill();
+ // stars
+ const nStar=[70,110,180,180][S.stage];
+ for(let i=0;i<nStar;i++){const s=stars[i]; ctx.globalAlpha=0.5+0.5*Math.abs(Math.sin(S.t*0.7+s.tw)); ellipse(s.x,s.y,s.r,s.r,'#ffffff');}
+ ctx.globalAlpha=1;
+ if(S.stage>=2&&S.shoot>3.4){ctx.strokeStyle='rgba(255,255,255,0.8)';ctx.lineWidth=2;ctx.beginPath();const sx=300+ (4.4-S.shoot)*160; ctx.moveTo(sx,60);ctx.lineTo(sx+46,84);ctx.stroke();}
+ // cow constellation: one segment appears per captured cow
+ const cst=[[180,120],[260,96],[345,110],[430,86],[520,104],[610,80],[700,100],[770,74],[640,150],[520,168],[390,156],[260,176],[180,120]];
+ const cn=Math.min(S.captured,cst.length-1);
+ if(cn>=1){ctx.strokeStyle='rgba(200,220,255,0.5)';ctx.lineWidth=1.4;ctx.beginPath();for(let i=0;i<=cn;i++){i?ctx.lineTo(cst[i][0],cst[i][1]):ctx.moveTo(cst[i][0],cst[i][1]);}ctx.stroke();
+  for(let i=0;i<=cn;i++)ellipse(cst[i][0],cst[i][1],2.6,2.6,'#dfeaff');}
+ // distant hills
+ ctx.fillStyle='#12224a'; ctx.beginPath(); ctx.moveTo(0,330); for(let x=0;x<=W;x+=60)ctx.lineTo(x,318+Math.sin(x*0.008)*22); ctx.lineTo(W,430);ctx.lineTo(0,430);ctx.fill();
+ // surrounding night ground
+ ctx.fillStyle='#0d1f16'; ctx.fillRect(0,290,W,H-290);
+ ctx.fillStyle='#12291b'; ctx.beginPath(); ctx.moveTo(0,430); for(let x=0;x<=W;x+=80)ctx.lineTo(x,420+Math.sin(x*0.01+2)*14); ctx.lineTo(W,H);ctx.lineTo(0,H);ctx.fill();
+ // pasture trapezoid
+ const p00=proj(0,0),p36=proj(36,0),p36t=proj(36,24),p0t=proj(0,24);
+ const gg=ctx.createLinearGradient(0,290,0,748); gg.addColorStop(0,'#2c5e35');gg.addColorStop(1,'#3f7d43');
+ ctx.fillStyle=gg; ctx.beginPath(); ctx.moveTo(p0t.x,p0t.y);ctx.lineTo(p36t.x,p36t.y);ctx.lineTo(p36.x,p36.y);ctx.lineTo(p00.x,p00.y);ctx.closePath();ctx.fill();
+ // surroundings outside fence (darker grass)
+ // barn & farmhouse silhouettes at back
+ ctx.fillStyle='#4a2c20'; ctx.fillRect(p0t.x+30,190,120,80); ctx.fillStyle='#6e3527'; ctx.beginPath();ctx.moveTo(p0t.x+20,192);ctx.lineTo(p0t.x+90,150);ctx.lineTo(p0t.x+160,192);ctx.fill();
+ ctx.fillStyle='#5b4632'; ctx.fillRect(p36t.x-140,205,100,62); ctx.fillStyle='#3d2c1e'; ctx.beginPath();ctx.moveTo(p36t.x-150,207);ctx.lineTo(p36t.x-90,172);ctx.lineTo(p36t.x-30,207);ctx.fill();
+ ellipse(p36t.x-90,232,7,9,'#ffd98a'); // farmhouse window light
+ // silo & windmill
+ ctx.fillStyle='#7d8aa5'; ctx.fillRect(p0t.x+180,168,26,102); ellipse(p0t.x+193,168,13,6,'#aebbd4');
+ ctx.strokeStyle='#9aa7c2';ctx.lineWidth=3; const wx=p36t.x-190,wy=180;
+ ctx.beginPath();ctx.moveTo(wx,wy+90);ctx.lineTo(wx,wy);ctx.stroke();
+ for(let i=0;i<4;i++){const a=S.t*0.7+i*1.57; ctx.beginPath();ctx.moveTo(wx,wy);ctx.lineTo(wx+Math.cos(a)*22,wy+Math.sin(a)*22);ctx.stroke();}
+ // grass tufts
+ ctx.strokeStyle='#57a05e';ctx.lineWidth=2;
+ for(const gt of grass){const p=proj(gt.x,gt.z); ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(p.x-3,p.y-7*p.s);ctx.moveTo(p.x,p.y);ctx.lineTo(p.x+3,p.y-8*p.s);ctx.stroke();}
+ // light rings (accumulation) + glowing clover
+ for(const r of S.rings){const p=proj(r.x,r.z); const lv=r.n>=5?3:(r.n>=3?2:1);
+   for(let k=0;k<lv;k++){ctx.strokeStyle='rgba(190,255,170,'+(0.6-k*0.15)+')';ctx.lineWidth=2.4; ctx.beginPath();ctx.ellipse(p.x,p.y,(30-k*8)*p.s,(8-k*2)*p.s,0,0,6.29);ctx.stroke();}
+   if(lv>=3){ctx.strokeStyle='rgba(255,240,170,0.7)';ctx.lineWidth=1.8;ctx.beginPath();for(let i=0;i<5;i++){const a=-1.57+i*1.257;const sx=p.x+Math.cos(a)*22*p.s,sy=p.y+Math.sin(a)*6*p.s; i?ctx.lineTo(sx,sy):ctx.moveTo(sx,sy);}ctx.closePath();ctx.stroke();}
+   ellipse(p.x-8*p.s,p.y-2,2.4,2.4,'#b6ff9e');ellipse(p.x+9*p.s,p.y+1,2.2,2.2,'#b6ff9e');}
+ // trees inside/outside
+ for(const tr of trees){const p=proj(tr.x,tr.z); ctx.fillStyle='#3a2a18'; ctx.fillRect(p.x-3*p.s,p.y-26*p.s,6*p.s,26*p.s);
+   ctx.fillStyle='#1e4630'; ctx.beginPath();ctx.arc(p.x,p.y-38*p.s,20*p.s*tr.s,0,6.29);ctx.fill(); ctx.beginPath();ctx.arc(p.x-12*p.s,p.y-28*p.s,13*p.s*tr.s,0,6.29);ctx.fill();}
+ // fence: posts along perimeter (38 posts) + 2 rails
+ ctx.strokeStyle='#8a6844'; 
+ function fenceRun(x0,z0,x1,z1,n){const pts=[];for(let i=0;i<=n;i++){pts.push(proj(x0+(x1-x0)*i/n, z0+(z1-z0)*i/n));}
+   for(const lvl of [10,20]){ctx.lineWidth=3;ctx.beginPath();pts.forEach((p,i)=>{const y=p.y-lvl*p.s; i?ctx.lineTo(p.x,y):ctx.moveTo(p.x,y);});ctx.stroke();}
+   for(const p of pts){ctx.fillStyle='#9a744c';ctx.fillRect(p.x-2.4*p.s,p.y-26*p.s,4.8*p.s,26*p.s); ellipse(p.x,p.y-26*p.s,3.4*p.s,2*p.s,'#b08a58');}}
+ fenceRun(0,0,36,0,13); fenceRun(36,0,36,24,12); fenceRun(36,24,0,24,13); fenceRun(0,24,0,0,12);
+ // fireflies stage>=1
+ if(S.stage>=1){for(const f of S.flies){const fx=f.x+Math.sin(S.t*0.9+f.ph)*24, fy=f.y+Math.cos(S.t*0.7+f.ph)*14; ctx.globalAlpha=0.4+0.6*Math.abs(Math.sin(S.t*1.4+f.ph)); ellipse(fx,fy,2.4,2.4,'#d8ff9a');} ctx.globalAlpha=1;}
+ // entities sorted by z (far first)
+ const ents=[];
+ for(const c of cows)ents.push({z:c.z,f:()=>drawCow(c)});
+ if(goldCow)ents.push({z:goldCow.z,f:()=>drawCow(goldCow)});
+ ents.push({z:farmer.z,f:drawFarmer});
+ ents.sort((a,b)=>b.z-a.z); for(const e of ents)e.f();
+ drawUFO();
+ // golden trail
+ if(goldCow){ctx.fillStyle='rgba(255,215,90,0.5)'; for(let i=1;i<6;i++){const gx=goldCow.x-i*0.9; if(gx>0){const p=proj(gx,goldCow.z); ellipse(p.x,p.y-10,3.4,3.4,'rgba(255,215,90,'+(0.5-i*0.08)+')');}}}
+ // star orbs HUD-free accumulation indicator: orbs float near UFO (drawn as small lights around pasture edge)
+ for(let i=0;i<S.orbs;i++){const a=S.t*0.8+i*(6.28/Math.max(1,S.orbs)); const ox=597+Math.cos(a)*520, oy=120+Math.sin(a)*36; ellipse(ox,oy,3.4,3.4,'#ffe9a8');}
+ // ending scene overlay
+ if(S.phase==='ending'){ctx.fillStyle='rgba(10,10,40,0.18)';ctx.fillRect(0,0,W,H);
+   if(S.resetHold>0){ctx.strokeStyle='#ffffff';ctx.lineWidth=5;ctx.beginPath();ctx.arc(597,120,30,-1.57,-1.57+S.resetHold/1.2*6.28);ctx.stroke();}}
+ // press prompt pulse (nonverbal): pulsing ring at UFO when waiting
+ if((S.phase==='aimX'||S.phase==='aimZ')&&!S.pressing){const base=proj(S.ufo.x,S.ufo.z); ctx.strokeStyle='rgba(255,255,255,'+(0.35+0.3*Math.sin(S.t*4))+')'; ctx.lineWidth=3; ctx.beginPath();ctx.ellipse(base.x,base.y,52*base.s,13*base.s,0,0,6.29);ctx.stroke();}
+}
+function loop(now){const dt=Math.min(0.05,(now-last)/1000); last=now; update(dt); draw(); requestAnimationFrame(loop);}
+requestAnimationFrame(loop);
+</script>
+</body></html>
