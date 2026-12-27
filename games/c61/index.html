@@ -109,4 +109,172 @@ cv.addEventListener('pointerdown',e=>{audio();let q=pos(e);let d=Math.hypot(q.x-
 cv.addEventListener('pointermove',e=>{if(!dragging)return;let q=pos(e);let c=clampPerson(q.x,q.y);S.person.x=c.x;S.person.y=c.y;target=null;});
 function end(e){if(dragging){dragging=false;if(inBand())trigger();}}
 cv.addEventListener('pointerup',end);cv.addEventListener('pointercancel',end);
-</script></body></html>
+</script></body><script>
+(() => {
+  'use strict';
+
+  if (window.__lyriaBgm) return;
+  const AudioContext = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContext) return;
+
+  const scriptURL = document.currentScript?.src;
+  const trackURL = scriptURL ? new URL('bgm_main.mp3', scriptURL).href : 'bgm_main.mp3';
+  const gestures = ['pointerdown', 'touchstart', 'keydown'];
+  const gestureOptions = { capture: true, passive: true };
+  const phases = new Map([
+    // doorPhase, [ゲイン, ローパスの周波数 (Hz)]
+    ['closed',  [0.220,  900]],
+    ['opening', [0.235, 1450]],
+    ['hold',    [0.240, 1700]],
+    ['closing', [0.225, 1100]],
+  ]);
+
+  // 操作待ち・読み込み中も、重複したスクリプトからの起動を防ぐ。
+  window.__lyriaBgm = { playing: false };
+  let ctx;
+  let started = false;
+  let refreshMix;
+
+  async function fetchTrack() {
+    const waits = [500, 1000, 2000];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await fetch(trackURL);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return await response.arrayBuffer();
+      } catch (error) {
+        if (attempt === waits.length) throw error;
+        await new Promise(resolve => setTimeout(resolve, waits[attempt]));
+      }
+    }
+  }
+
+  function count(value) {
+    return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+  }
+
+  function play(buffer) {
+    const source = ctx.createBufferSource();
+    const filter = ctx.createBiquadFilter();
+    const stageGain = ctx.createGain();
+    const duckGain = ctx.createGain();
+    const fadeGain = ctx.createGain();
+    source.buffer = buffer;
+    source.loop = true;
+    source.loopStart = 0;
+    source.loopEnd = buffer.duration;
+    filter.type = 'lowpass';
+    filter.Q.value = -3;
+    source.connect(filter);
+    filter.connect(stageGain);
+    stageGain.connect(duckGain);
+    duckGain.connect(fadeGain);
+    fadeGain.connect(ctx.destination);
+
+    let lastOpens = null;
+    let previousGain;
+    let previousHz;
+    function updateMix() {
+      if (document.hidden) return;
+      const { doorPhase, opens, stage } = window.state || {};
+      const [base, cutoff] = phases.get(doorPhase) || phases.get('closed');
+      const total = count(opens);
+      const o = Math.min(total, 12);
+      const s = Math.min(count(stage), 4);
+      const gain = base + 0.001 * o + 0.003 * s;
+      const hz = cutoff + 25 * o + 75 * s;
+      const now = ctx.currentTime;
+
+      if (previousGain === undefined) {
+        stageGain.gain.setValueAtTime(gain, now);
+        filter.frequency.setValueAtTime(hz, now);
+      } else if (gain !== previousGain || hz !== previousHz) {
+        stageGain.gain.setTargetAtTime(gain, now, 0.18);
+        filter.frequency.setTargetAtTime(hz, now, 0.18);
+      }
+      previousGain = gain;
+      previousHz = hz;
+
+      // 明るさが上限に達しても、開くたびにモーター音へ場所を空ける。
+      if (lastOpens !== null && total > lastOpens) {
+        const duck = duckGain.gain;
+        duck.cancelScheduledValues(now);
+        duck.setTargetAtTime(0.62, now, 0.015);
+        duck.setTargetAtTime(1, now + 0.18, 0.18);
+      }
+      lastOpens = Number.isFinite(opens) ? total : null;
+    }
+
+    // 表示に戻ったときは、非表示中の増加分でダッキングしない。
+    refreshMix = () => {
+      lastOpens = null;
+      updateMix();
+    };
+    refreshMix();
+    const start = ctx.currentTime;
+    duckGain.gain.setValueAtTime(1, start);
+    fadeGain.gain.setValueAtTime(0, start);
+    fadeGain.gain.linearRampToValueAtTime(1, start + 2.5);
+    source.start(start);
+    window.__lyriaBgm = { playing: true, ctx, duration: buffer.duration };
+    setInterval(updateMix, 100);
+  }
+
+  function listen() {
+    for (const event of gestures) {
+      window.addEventListener(event, activate, gestureOptions);
+    }
+  }
+
+  function stopListening() {
+    for (const event of gestures) window.removeEventListener(event, activate, gestureOptions);
+  }
+
+  async function onVisibilityChange() {
+    if (!document.hidden) {
+      refreshMix?.();
+      activate();
+      return;
+    }
+    try {
+      await ctx.suspend();
+    } catch (error) {
+      console.warn('BGM を一時停止できませんでした。', error);
+    }
+  }
+
+  async function activate() {
+    if (document.hidden) return;
+    stopListening();
+
+    try {
+      if (!ctx) {
+        ctx = new AudioContext();
+        document.addEventListener('visibilitychange', onVisibilityChange);
+      }
+      // 初回は操作イベント内で、通信や他の await より前に呼ぶ。
+      await ctx.resume();
+    } catch {
+      listen();
+      return;
+    }
+    if (started) return;
+    started = true;
+    try {
+      const bytes = await fetchTrack();
+      const buffer = await ctx.decodeAudioData(bytes);
+      play(buffer);
+    } catch (error) {
+      stopListening();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      delete window.__lyriaBgm;
+      console.warn('BGM を開始できませんでした。', error);
+      await ctx.close();
+    }
+  }
+
+  listen();
+})();
+
+</script>
+</html>
