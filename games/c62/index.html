@@ -188,4 +188,188 @@ function advance(){
 }
 </script>
 </body>
+<script>
+(() => {
+  "use strict";
+  if (window.__lyriaBgm) return;
+
+  const track = "./bgm_main.mp3";
+  const url = document.currentScript?.src ? new URL(track, document.currentScript.src) : track;
+  const gestures = ["pointerdown", "touchstart", "keydown"];
+  const retryDelays = [500, 1000, 2000];
+  const stages = new Map([
+    ["act",     { gain: 0.150, hz: 5000 }],
+    ["closing", { gain: 0.120, hz: 3200 }],
+    ["closed",  { gain: 0.060, hz:  900 }],
+    ["opening", { gain: 0.165, hz: 6500 }],
+    ["finale",  { gain: 0.180, hz: 8000 }],
+  ]);
+
+  let context;
+  let buffer;
+  let updateMix;
+
+  window.__lyriaBgm = Object.freeze({
+    get playing() {
+      return !!updateMix && context.state === "running" && !document.hidden;
+    },
+    get duration() {
+      return buffer?.duration ?? 0;
+    },
+  });
+
+  async function fetchTrack() {
+    for (let attempt = 0; ; attempt++) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      try {
+        const response = await fetch(url, { signal: controller.signal });
+        if (!response.ok) throw new Error("BGM HTTP " + response.status);
+        return await response.arrayBuffer();
+      } catch (error) {
+        if (attempt === retryDelays.length) throw error;
+      } finally {
+        clearTimeout(timeout);
+      }
+      await new Promise(resolve => setTimeout(resolve, retryDelays[attempt]));
+    }
+  }
+
+  function count(value, max) {
+    return Number.isFinite(value) ? Math.max(0, Math.min(max, Math.floor(value))) : 0;
+  }
+
+  function duck(param, now) {
+    const level = param.value;
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(level, now);
+    param.linearRampToValueAtTime(0.25, now + 0.020);
+    param.setValueAtTime(0.25, now + 0.700);
+    param.linearRampToValueAtTime(1, now + 1.200);
+  }
+
+  function startLoop() {
+    const source = context.createBufferSource();
+    const lowpass = context.createBiquadFilter();
+    const stageGain = context.createGain();
+    const duckGain = context.createGain();
+    const fadeGain = context.createGain();
+
+    source.buffer = buffer;
+    source.loop = true;
+    source.loopStart = 0;
+    source.loopEnd = buffer.duration;
+    lowpass.type = "lowpass";
+    lowpass.Q.value = -3;
+    lowpass.frequency.value = stages.get("act").hz;
+    stageGain.gain.value = stages.get("act").gain;
+    duckGain.gain.value = 1;
+    source.connect(lowpass);
+    lowpass.connect(stageGain);
+    stageGain.connect(duckGain);
+    duckGain.connect(fadeGain);
+    fadeGain.connect(context.destination);
+
+    let previousPhase;
+    let previousBoost;
+    function sync() {
+      if (document.hidden || context.state !== "running") return;
+      const state = window.state;
+      const phase = state?.phase;
+      const stage = stages.get(phase);
+      if (!stage) return;
+
+      const boost = 3 * count(state.act, 4) + count(state.encore, 3) + count(state.cutCount, 5);
+      if (phase === previousPhase && boost === previousBoost) return;
+
+      const now = context.currentTime;
+      const factor = 1 + boost / 100;
+      const gain = stage.gain * factor;
+      const hz = Math.min(stage.hz * factor, context.sampleRate / 2);
+      if (previousPhase === undefined) {
+        // 初回は現在地を採用し、過去のファンファーレには反応しない。
+        stageGain.gain.setValueAtTime(gain, now);
+        lowpass.frequency.setValueAtTime(hz, now);
+      } else {
+        stageGain.gain.setTargetAtTime(gain, now, 0.075);
+        lowpass.frequency.setTargetAtTime(hz, now, 0.075);
+        if (phase === "finale" && previousPhase !== "finale") duck(duckGain.gain, now);
+      }
+      previousPhase = phase;
+      previousBoost = boost;
+    }
+
+    sync();
+    const now = context.currentTime;
+    fadeGain.gain.setValueAtTime(0, now);
+    fadeGain.gain.linearRampToValueAtTime(1, now + 2.5);
+    source.start(now);
+    updateMix = sync;
+    setInterval(sync, 100);
+  }
+
+  function startIfReady() {
+    if (!buffer || updateMix || document.hidden || context.state !== "running") return;
+    try {
+      startLoop();
+    } catch (error) {
+      disable(error);
+    }
+  }
+
+  function disable(error) {
+    for (const type of gestures) window.removeEventListener(type, onGesture);
+    document.removeEventListener("visibilitychange", onVisibility);
+    if (context) {
+      context.onstatechange = null;
+      context.close().catch(() => {});
+    }
+    buffer = undefined;
+    console.warn("『はい おしまい』BGMを開始できませんでした。", error);
+  }
+
+  function resume() {
+    // 自動再開が拒否された場合も、次の操作で再試行できる。
+    context.resume().then(startIfReady, () => {});
+  }
+
+  function onGesture(event) {
+    if (document.hidden) return;
+    if (!context) {
+      try {
+        context = new (window.AudioContext || window.webkitAudioContext)();
+        context.onstatechange = startIfReady;
+        resume();
+        fetchTrack()
+          .then(bytes => context.decodeAudioData(bytes))
+          .then(decoded => {
+            buffer = decoded;
+            startIfReady();
+          })
+          .catch(disable);
+      } catch (error) {
+        disable(error);
+      }
+    } else if (context.state !== "running") {
+      resume();
+    } else if (event.type === "pointerdown") {
+      // canvas の advance() が終わった直後。次のポーリングを待たずに検出する。
+      updateMix?.();
+    }
+  }
+
+  function onVisibility() {
+    if (!context) return;
+    if (document.hidden) {
+      context.suspend().catch(error => console.warn("BGMの一時停止に失敗しました。", error));
+    } else {
+      resume();
+    }
+  }
+
+  for (const type of gestures) window.addEventListener(type, onGesture, { passive: true });
+  document.addEventListener("visibilitychange", onVisibility);
+})();
+
+</script>
 </html>
