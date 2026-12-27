@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>スタイル案 4つ — さんすうパズル モックアップ</title>
+<style>
+  body { margin:0; background:#0b0b0f; color:#f2f2f2; font-family: sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 28px 18px 48px; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  p.lead { color:#bdbdc7; margin: 0 0 26px; line-height:1.7; font-size:14px; }
+  .grid { display:grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+  @media (max-width: 640px){ .grid{ grid-template-columns: 1fr; } }
+  a.card { display:block; background:#17171e; border:1px solid #2c2c38; border-radius:16px; overflow:hidden; text-decoration:none; color:inherit; }
+  a.card:active { opacity:.85; }
+  a.card img { display:block; width:100%; height:auto; }
+  .meta { padding: 14px 16px 16px; }
+  .meta h2 { font-size:17px; margin:0 0 6px; }
+  .meta h2 .no { color:#9a9aa8; font-weight:normal; margin-right:8px; }
+  .meta p { margin:0; color:#bdbdc7; font-size:13px; line-height:1.7; }
+  .sw { display:inline-block; width:12px; height:12px; border-radius:50%; vertical-align:-1px; margin-right:4px; border:1px solid #444; }
+</style>
+</head>
+<body>
+<main>
+  <h1>スタイル案 4つ</h1>
+  <p class="lead">遊びの中身（天秤つりあい／シルエットを埋める／系列の続き・各2問）は4案とも同じです。違うのは描写スタイルとレイアウトだけです。カードをタップすると実際に遊べます。</p>
+  <div class="grid">
+    <a class="card" href="s1_spotlight.html">
+      <img src="img_s1_home.png" alt="S1 スポットライト ホーム画面">
+      <div class="meta">
+        <h2><span class="no">S1</span>スポットライト</h2>
+        <p><span class="sw" style="background:#000"></span>黒 ／ <span class="sw" style="background:#f5eeda"></span>クリーム ／ <span class="sw" style="background:#ff5c8a"></span>ピンク<br>中央の大きな明るい円の中で遊ぶ。「さんすう思考力プラス」のかたちパズル画面に一番近い案。物には小さな目が付く。</p>
+      </div>
+    </a>
+    <a class="card" href="s2_line.html">
+      <img src="img_s2_home.png" alt="S2 ライン ホーム画面">
+      <div class="meta">
+        <h2><span class="no">S2</span>ライン</h2>
+        <p><span class="sw" style="background:#000"></span>黒 ／ <span class="sw" style="background:#f2f2f2"></span>白 ／ <span class="sw" style="background:#d4af37"></span>ゴールド<br>細い線の輪郭だけで描く、一番ミニマルで洗練寄りの案。選択肢は下からスライドアップする帯にだけ現れる。</p>
+      </div>
+    </a>
+    <a class="card" href="s3_flat.html">
+      <img src="img_s3_home.png" alt="S3 フラット・ビッグ ホーム画面">
+      <div class="meta">
+        <h2><span class="no">S3</span>フラット・ビッグ</h2>
+        <p><span class="sw" style="background:#000"></span>黒 ／ <span class="sw" style="background:#fff"></span>白 ／ <span class="sw" style="background:#38b6ff"></span>スカイブルー<br>対象物を画面いっぱいに大きく出す大胆な案。太いベタ面と大きな角丸、目は付けない。選択肢は右端に縦並びでスライドイン。</p>
+      </div>
+    </a>
+    <a class="card" href="s4_grid.html">
+      <img src="img_s4_home.png" alt="S4 グリッド ホーム画面">
+      <div class="meta">
+        <h2><span class="no">S4</span>グリッド</h2>
+        <p><span class="sw" style="background:#000"></span>黒 ／ <span class="sw" style="background:#f2f2f2"></span>白 ／ <span class="sw" style="background:#b18cff"></span>ラベンダー<br>白いカードが等間隔に整列する案。図鑑画面のような整然さが持ち味。選択肢もカードの列で現れる。</p>
+      </div>
+    </a>
+  </div>
+</main>
+</body>
+</html>
